@@ -9,6 +9,7 @@ pub mod ocr;
 pub mod pipeline;
 pub mod player;
 pub mod secrets;
+pub mod sysvol;
 pub mod tts;
 #[cfg(windows)]
 pub mod winrt;

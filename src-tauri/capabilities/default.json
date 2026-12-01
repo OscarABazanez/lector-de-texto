@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Permisos de las ventanas de Lector",
-  "windows": ["reader", "overlay", "settings"],
+  "windows": ["reader", "overlay"],
   "permissions": ["core:default", "core:window:allow-close"]
 }

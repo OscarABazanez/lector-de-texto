@@ -56,9 +56,11 @@ pub struct TtsConfig {
 #[serde(default)]
 pub struct UiConfig {
     pub default_language: Lang,
-    pub always_on_top: bool,
     /// Resaltar el fragmento de la fórmula que se está leyendo (las largas tardan ~1 s más).
     pub math_parts: bool,
+    /// Tamaño de toda la isla (letra, fórmulas y botones): 1.0 es el normal. Los niveles que
+    /// ofrece la interfaz van de 0.85 a 1.5.
+    pub scale: f64,
 }
 
 impl Default for Config {
@@ -100,8 +102,22 @@ impl Default for UiConfig {
     fn default() -> Self {
         Self {
             default_language: Lang::Es,
-            always_on_top: true,
             math_parts: true,
+            scale: 1.0,
+        }
+    }
+}
+
+impl UiConfig {
+    pub const MIN_SCALE: f64 = 0.5;
+    pub const MAX_SCALE: f64 = 2.0;
+
+    /// Escala dentro de los límites (un valor editado a mano no rompe la isla).
+    pub fn clamp_scale(scale: f64) -> f64 {
+        if scale.is_finite() {
+            scale.clamp(Self::MIN_SCALE, Self::MAX_SCALE)
+        } else {
+            1.0
         }
     }
 }
@@ -192,5 +208,18 @@ mod tests {
         assert_eq!(cfg.tts.engine, Engine::System);
         assert_eq!(cfg.tts.system_es, "Microsoft Raul");
         assert!(toml::to_string(&cfg).unwrap().contains("engine = \"system\""));
+    }
+
+    #[test]
+    fn tamano_de_la_isla() {
+        // Las configuraciones anteriores a la 0.4.0 no lo tienen: tamaño normal.
+        let cfg: Config = toml::from_str("[ui]\nmath_parts = false\n").unwrap();
+        assert_eq!(cfg.ui.scale, 1.0);
+        assert!(!cfg.ui.math_parts);
+        let cfg: Config = toml::from_str("[ui]\nscale = 1.3\n").unwrap();
+        assert_eq!(cfg.ui.scale, 1.3);
+        assert_eq!(UiConfig::clamp_scale(9.0), 2.0);
+        assert_eq!(UiConfig::clamp_scale(0.1), 0.5);
+        assert_eq!(UiConfig::clamp_scale(f64::NAN), 1.0);
     }
 }

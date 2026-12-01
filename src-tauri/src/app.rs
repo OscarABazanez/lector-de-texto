@@ -15,13 +15,14 @@ use tauri::{
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 use crate::capture::{self, FracRect};
-use crate::config::{Config, Engine};
+use crate::config::{Config, Engine, UiConfig};
 use crate::doc::Target;
 use crate::lang::Lang;
 use crate::llm::claude::{self, ClaudeClient};
 use crate::llm::MathSpeaker;
 use crate::pipeline::{self, Ctrl, Deps, Input, Reading, Settings, Ui, UiEvent};
 use crate::player::{PlayItem, Player};
+use crate::sysvol::{self, SysVolume};
 use crate::secrets::{self, KeySource};
 use crate::tts::{Tts, VoiceInfo};
 
@@ -32,9 +33,31 @@ struct Selection {
     /// La misma captura en JPEG: la ventana de selección la muestra congelada.
     jpeg: Arc<Vec<u8>>,
     image: RgbaImage,
-    origin: (i32, i32),
-    size: (u32, u32),
+    /// Monitor de la captura: ahí aparece la isla.
+    area: MonArea,
+}
+
+/// Área de trabajo de un monitor (sin la barra de tareas), en píxeles físicos.
+#[derive(Clone, Copy)]
+struct MonArea {
+    x: i32,
+    y: i32,
+    w: u32,
     scale: f64,
+}
+
+impl MonArea {
+    fn of(m: &tauri::Monitor) -> Self {
+        let a = m.work_area();
+        Self { x: a.position.x, y: a.position.y, w: a.size.width, scale: m.scale_factor() }
+    }
+}
+
+/// La ventana `reader` es la isla: transparente, arriba al centro de la pantalla.
+struct Island {
+    area: Option<MonArea>,
+    /// Tamaño lógico que pidió la página (la isla más el margen de su sombra).
+    size: (f64, f64),
 }
 
 struct TrayItems {
@@ -54,6 +77,7 @@ struct AppState {
     reading: Mutex<Option<Reading>>,
     next_id: AtomicU64,
     tray: Mutex<Option<TrayItems>>,
+    island: Mutex<Island>,
 }
 
 struct TauriUi(AppHandle);
@@ -84,7 +108,7 @@ pub fn run() {
             .expect("respuesta HTTP")
         })
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            let _ = open_settings(app);
+            open_settings(app);
         }))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -118,13 +142,30 @@ pub fn run() {
                 reading: Mutex::new(None),
                 next_id: AtomicU64::new(1),
                 tray: Mutex::new(None),
+                island: Mutex::new(Island { area: None, size: (ISLAND_W, ISLAND_H) }),
             });
             // Las ventanas se crean aquí y no en tauri.conf.json: sus páginas llaman
             // comandos al cargar y el estado ya debe existir.
-            create_windows(&handle, &cfg)?;
+            create_windows(&handle)?;
             build_tray(&handle, &cfg)?;
             if let Err(e) = app.global_shortcut().register(cfg.hotkey.as_str()) {
                 eprintln!("no se pudo registrar el atajo {}: {e}", cfg.hotkey);
+            }
+            // Sólo en desarrollo: LECTOR_DEMO=<imagen> la lee al arrancar, como si se hubiera
+            // seleccionado en pantalla. Sirve para probar la isla sin usar el mouse.
+            #[cfg(debug_assertions)]
+            if let Ok(path) = std::env::var("LECTOR_DEMO") {
+                let app = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    match image::open(&path) {
+                        Ok(img) => {
+                            start_reading(&app, Input::Image(img.to_rgba8()));
+                            show_island(&app, None);
+                        }
+                        Err(e) => eprintln!("LECTOR_DEMO {path}: {e}"),
+                    }
+                });
             }
             tauri::async_runtime::spawn(check_llm(handle, llm));
             Ok(())
@@ -149,8 +190,11 @@ pub fn run() {
             player_seek_words,
             player_seek_segment,
             set_rate,
+            set_ui_scale,
+            system_volume,
+            set_system_volume,
             reader_close,
-            reader_pin,
+            island_resize,
             get_config,
             save_config,
             list_voices,
@@ -169,14 +213,25 @@ pub fn run() {
         });
 }
 
+/// Tamaño lógico inicial de la ventana de la isla; la página lo ajusta a cada forma.
+const ISLAND_W: f64 = 260.0;
+const ISLAND_H: f64 = 74.0;
+
 /// Lector y overlay se crean ocultos al arrancar para que aparezcan al instante.
-fn create_windows(app: &AppHandle, cfg: &Config) -> tauri::Result<()> {
+fn create_windows(app: &AppHandle) -> tauri::Result<()> {
+    // La isla: sin marco ni sombra del sistema (la dibuja la página) y siempre encima.
     WebviewWindowBuilder::new(app, "reader", WebviewUrl::App("reader.html".into()))
         .title("Lector")
-        .inner_size(560.0, 400.0)
-        .min_inner_size(360.0, 220.0)
+        .inner_size(ISLAND_W, ISLAND_H)
         .visible(false)
-        .always_on_top(cfg.ui.always_on_top)
+        .transparent(true)
+        .decorations(false)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
         .build()?;
     WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
         .title("Lector · selección")
@@ -281,11 +336,7 @@ fn on_menu(app: &AppHandle, id: &str) {
         "precise" => {
             update_config(app, |c| c.llm.precise_mode = !c.llm.precise_mode);
         }
-        "settings" => {
-            if let Err(e) = open_settings(app) {
-                eprintln!("ajustes: {e}");
-            }
-        }
+        "settings" => open_settings(app),
         "quit" => {
             stop_reading(app);
             app.exit(0);
@@ -334,17 +385,10 @@ async fn check_llm(app: AppHandle, llm: Arc<ClaudeClient>) {
     }
 }
 
-fn open_settings(app: &AppHandle) -> tauri::Result<()> {
-    if let Some(w) = app.get_webview_window("settings") {
-        w.show()?;
-        return w.set_focus();
-    }
-    WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings.html".into()))
-        .title("Ajustes · Lector")
-        .inner_size(540.0, 680.0)
-        .min_inner_size(420.0, 480.0)
-        .build()?;
-    Ok(())
+/// Los ajustes son una vista de la isla: se muestra la isla y se le pide que la abra.
+fn open_settings(app: &AppHandle) {
+    show_island(app, None);
+    let _ = app.emit_to("reader", "reader:settings", ());
 }
 
 // ------------------------------------------------------- selección y lectura
@@ -358,11 +402,13 @@ fn begin_selection(app: AppHandle) {
             } else {
                 ""
             };
-            if let Some(reader) = app.get_webview_window("reader") {
-                let _ = reader.show();
-            }
-            let msg = format!("No se pudo capturar la pantalla: {e:#}.{hint}");
-            let _ = app.emit_to("reader", "reader:event", UiEvent::Notice { msg });
+            let ui = TauriUi(app.clone());
+            ui.emit(UiEvent::Reset);
+            ui.emit(UiEvent::Status {
+                status: pipeline::Status::Error,
+                detail: format!("No se pudo capturar la pantalla: {e:#}.{hint}"),
+            });
+            show_island(&app, None);
         }
     });
 }
@@ -380,6 +426,8 @@ async fn show_overlay(app: &AppHandle) -> anyhow::Result<()> {
             tokio::time::sleep(Duration::from_millis(80)).await;
         }
     }
+    // La isla oculta ya se prepara para la nueva lectura: al mostrarse no se ve la anterior.
+    TauriUi(app.clone()).emit(UiEvent::Reset);
 
     // Mientras el usuario selecciona, se abren las conexiones con Anthropic y el motor de voz.
     {
@@ -418,9 +466,7 @@ async fn show_overlay(app: &AppHandle) -> anyhow::Result<()> {
         id,
         jpeg: Arc::new(jpeg),
         image,
-        origin: (pos.x, pos.y),
-        size: (size.width, size.height),
-        scale: monitor.scale_factor(),
+        area: MonArea::of(&monitor),
     });
     overlay.set_position(PhysicalPosition::new(pos.x, pos.y))?;
     overlay.set_size(PhysicalSize::new(size.width, size.height))?;
@@ -457,31 +503,43 @@ fn reveal_overlay(app: &AppHandle) {
     }
 }
 
-/// Coloca el lector junto a la selección sin taparla, dentro del mismo monitor.
-fn place_reader(app: &AppHandle, sel: &Selection, r: FracRect) {
-    let Some(reader) = app.get_webview_window("reader") else { return };
-    let (mw, mh) = (f64::from(sel.size.0), f64::from(sel.size.1));
-    let size = reader.outer_size().unwrap_or(PhysicalSize::new(
-        (560.0 * sel.scale) as u32,
-        (400.0 * sel.scale) as u32,
-    ));
-    let (rw, rh) = (f64::from(size.width), f64::from(size.height));
-    let (sx, sy, sw, sh) = (r.x * mw, r.y * mh, r.w * mw, r.h * mh);
-    let gap = 12.0 * sel.scale;
-    let (x, y) = if sx + sw + gap + rw <= mw {
-        (sx + sw + gap, sy)
-    } else if sx - gap - rw >= 0.0 {
-        (sx - gap - rw, sy)
-    } else if sy + sh + gap + rh <= mh {
-        (sx, sy + sh + gap)
-    } else {
-        (sx, sy - gap - rh)
+/// Monitor bajo el cursor (o el principal).
+fn cursor_monitor(app: &AppHandle) -> Option<MonArea> {
+    let c = app.cursor_position().ok()?;
+    let m = match app.monitor_from_point(c.x, c.y).ok().flatten() {
+        Some(m) => m,
+        None => app.primary_monitor().ok().flatten()?,
     };
-    let x = x.clamp(0.0, (mw - rw).max(0.0));
-    let y = y.clamp(0.0, (mh - rh).max(0.0));
-    let _ = reader.set_position(PhysicalPosition::new(sel.origin.0 + x as i32, sel.origin.1 + y as i32));
-    let _ = reader.show();
-    let _ = reader.set_focus();
+    Some(MonArea::of(&m))
+}
+
+/// Pone la ventana de la isla arriba al centro de su monitor, con el tamaño que pidió la página.
+fn place_island(app: &AppHandle) {
+    let Some(win) = app.get_webview_window("reader") else { return };
+    let st = app.state::<AppState>();
+    let (area, (w, h)) = {
+        let isl = st.island.lock().unwrap();
+        (isl.area, isl.size)
+    };
+    let Some(a) = area.or_else(|| cursor_monitor(app)) else { return };
+    let size = PhysicalSize::new((w * a.scale).round() as u32, (h * a.scale).round() as u32);
+    let pos = PhysicalPosition::new(a.x + (a.w as i32 - size.width as i32) / 2, a.y);
+    let _ = win.set_position(pos);
+    let _ = win.set_size(size);
+    // Repetido: al pasar a un monitor con otro DPI Windows reajusta la ventana.
+    let _ = win.set_position(pos);
+}
+
+/// Muestra la isla en el monitor `area` (o en el del cursor) y le da el foco para los atajos.
+fn show_island(app: &AppHandle, area: Option<MonArea>) {
+    let area = area.or_else(|| cursor_monitor(app));
+    app.state::<AppState>().island.lock().unwrap().area = area;
+    place_island(app);
+    if let Some(win) = app.get_webview_window("reader") {
+        let _ = win.show();
+        let _ = win.set_always_on_top(true);
+        let _ = win.set_focus();
+    }
 }
 
 fn start_reading(app: &AppHandle, input: Input) {
@@ -535,7 +593,7 @@ async fn selection_done(app: AppHandle, rect: FracRect) -> Result<(), String> {
     let Some(sel) = sel else { return Ok(()) };
     let Some(img) = capture::crop(&sel.image, rect) else { return Ok(()) };
     eprintln!("selección {}x{}", img.width(), img.height());
-    place_reader(&app, &sel, rect);
+    // Primero la lectura (que reinicia la isla) y después se muestra la isla.
     if capture::is_blank(&img) {
         // No se manda a Claude: sólo leería «pantalla negra».
         stop_reading(&app);
@@ -548,9 +606,10 @@ async fn selection_done(app: AppHandle, rect: FracRect) -> Result<(), String> {
                      transcripción del curso (en Coursera: «Descargas» o «Transcripción» bajo el video)."
                 .into(),
         });
-        return Ok(());
+    } else {
+        start_reading(&app, Input::Image(img));
     }
-    start_reading(&app, Input::Image(img));
+    show_island(&app, Some(sel.area));
     Ok(())
 }
 
@@ -613,6 +672,26 @@ fn set_rate(app: AppHandle, rate: f32) {
     with_reading(&app, Ctrl::SetRate(rate));
 }
 
+/// Tamaño de la isla elegido en la isla (botón Aa o Ctrl +/−). Se avisa a todas las ventanas
+/// para que Ajustes muestre el mismo valor.
+#[tauri::command]
+fn set_ui_scale(app: AppHandle, scale: f64) {
+    let scale = UiConfig::clamp_scale(scale);
+    update_config(&app, |c| c.ui.scale = scale);
+    let _ = app.emit("ui:scale", scale);
+}
+
+/// Volumen del sistema, para la barra de la isla (la misma que la de Windows).
+#[tauri::command]
+async fn system_volume() -> Result<SysVolume, String> {
+    sysvol::get().await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn set_system_volume(level: Option<f32>, muted: Option<bool>) -> Result<SysVolume, String> {
+    sysvol::set(level, muted).await.map_err(|e| format!("{e:#}"))
+}
+
 #[tauri::command]
 fn reader_close(app: AppHandle) {
     if let Some(w) = app.get_webview_window("reader") {
@@ -621,12 +700,11 @@ fn reader_close(app: AppHandle) {
     stop_reading(&app);
 }
 
+/// La isla cambió de forma: `w`×`h` es el tamaño lógico que necesita su ventana.
 #[tauri::command]
-fn reader_pin(app: AppHandle, on: bool) {
-    if let Some(w) = app.get_webview_window("reader") {
-        let _ = w.set_always_on_top(on);
-    }
-    update_config(&app, |c| c.ui.always_on_top = on);
+fn island_resize(app: AppHandle, w: f64, h: f64) {
+    app.state::<AppState>().island.lock().unwrap().size = (w.clamp(40.0, 2000.0), h.clamp(30.0, 2000.0));
+    place_island(&app);
 }
 
 #[tauri::command]
@@ -635,7 +713,8 @@ fn get_config(app: AppHandle) -> Config {
 }
 
 #[tauri::command]
-fn save_config(app: AppHandle, cfg: Config) -> Result<(), String> {
+fn save_config(app: AppHandle, mut cfg: Config) -> Result<(), String> {
+    cfg.ui.scale = UiConfig::clamp_scale(cfg.ui.scale);
     let st = app.state::<AppState>();
     let old = st.cfg.lock().unwrap().clone();
     if cfg.hotkey != old.hotkey {
@@ -649,14 +728,12 @@ fn save_config(app: AppHandle, cfg: Config) -> Result<(), String> {
         *st.llm.lock().unwrap() = llm.clone();
         tauri::async_runtime::spawn(check_llm(app.clone(), llm));
     }
-    if cfg.ui.always_on_top != old.ui.always_on_top {
-        if let Some(w) = app.get_webview_window("reader") {
-            let _ = w.set_always_on_top(cfg.ui.always_on_top);
-        }
-    }
     *st.cfg.lock().unwrap() = cfg.clone();
     cfg.save().map_err(|e| format!("No se pudo guardar: {e:#}"))?;
     sync_tray(&app, &cfg);
+    if cfg.ui.scale != old.ui.scale {
+        let _ = app.emit("ui:scale", cfg.ui.scale);
+    }
     Ok(())
 }
 

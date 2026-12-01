@@ -2,9 +2,15 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 const $ = (id) => document.getElementById(id);
+const island = $('island');
+const pill = $('pill');
+const panel = $('panel');
+const scroller = $('scroller');
 const content = $('content');
-const caption = $('caption');
 const notice = $('notice');
+const sizer = $('sizer');
+const prefs = $('prefs');
+const volumer = $('volumer');
 
 const STATUS = {
   transcribing: 'Leyendo la imagen…',
@@ -16,6 +22,34 @@ const STATUS = {
   error: 'Error',
 };
 
+/**
+ * Tamaños de la isla en el nivel Normal (px lógicos) y margen de la ventana a su alrededor para
+ * la sombra; se multiplican por `scale`. El panel toma el alto de su texto, entre `minH` y `maxH`
+ * (nunca más del 60 % de la pantalla); con más texto, se desplaza.
+ */
+const PANEL = { w: 620, minH: 170, maxH: 520 };
+const FOLDED = { w: 440, h: 40 };
+const PILL = { h: 36, minW: 120, maxW: 520 };
+const MARGIN = { side: 18, top: 10, bottom: 28 };
+/** Alto máximo de los ajustes en tamaño Normal (y nunca más del 85 % de la pantalla). */
+const SETTINGS_MAX_H = 960;
+
+/** Niveles de tamaño de toda la isla (letra, fórmulas y botones). */
+const SCALES = [
+  { v: 0.85, name: 'Pequeño' },
+  { v: 1, name: 'Normal' },
+  { v: 1.15, name: 'Grande' },
+  { v: 1.3, name: 'Muy grande' },
+  { v: 1.5, name: 'Máximo' },
+];
+let scale = 1;
+/** Medida del nivel Normal → px en el tamaño actual. */
+const sc = (v) => Math.round(v * scale);
+/** Lo que dura la animación de la isla (`--morph` en reader.css), con un poco de holgura. */
+const MORPH_MS = 420;
+/** Plegada y terminada, la isla se oculta sola tras este tiempo. */
+const AUTO_HIDE_MS = 4000;
+
 /** id de segmento → { el, kind, words, display, block, spoken } */
 let segs = new Map();
 let order = [];
@@ -23,7 +57,18 @@ let paragraph = null;
 let current = null;
 /** Fragmento de fórmula resaltado (dentro de `current`). */
 let currentPart = null;
+/** Lo que suena ahora: `{ s, word }` en texto o `{ s }` en una fórmula. */
+let now = null;
 let status = 'done';
+let detail = '';
+let langLabel = '';
+/** 'hidden' | 'pill' | 'panel' | 'settings' */
+let mode = 'hidden';
+/** Forma a la que vuelve la isla al cerrar los ajustes. */
+let prevMode = 'hidden';
+/** El usuario plegó la isla en esta lectura: sigue leyendo sin abrir el panel. */
+let folded = false;
+let hideTimer = null;
 
 listen('reader:event', ({ payload }) => handlers[payload.type]?.(payload));
 
@@ -34,14 +79,21 @@ const handlers = {
     paragraph = null;
     current = null;
     currentPart = null;
+    now = null;
+    langLabel = '';
     content.innerHTML = '<div class="skeleton"><div></div><div></div><div></div></div>';
-    caption.hidden = true;
     notice.hidden = true;
-    $('badge').hidden = true;
+    showRow(null);
+    folded = false;
+    mode = 'pill';
     setStatus('transcribing', '');
   },
   segment({ seg }) {
     render(seg);
+    if (folded) return;
+    if (mode === 'pill') setMode('panel');
+    // Con los ajustes abiertos, el texto espera en el panel para cuando se cierren.
+    else if (mode === 'settings' && prevMode === 'pill') prevMode = 'panel';
   },
   mathSpoken({ seg, spoken, pieces, annotated, kinds }) {
     const s = segs.get(seg);
@@ -51,7 +103,7 @@ const handlers = {
     s.kinds = kinds || [];
     s.el.title = spoken;
     if (annotated) markParts(s, annotated);
-    if (current === s.el) showCaption(s);
+    if (current === s.el) showNow();
   },
   highlight({ seg, word }) {
     highlight(seg, word);
@@ -60,34 +112,413 @@ const handlers = {
     setStatus(status, detail);
   },
   lang({ lang, voice }) {
-    const badge = $('badge');
-    badge.textContent = `${lang === 'en' ? 'Inglés' : 'Español'} · ${voice}`;
-    badge.hidden = false;
+    langLabel = `${lang === 'en' ? 'Inglés' : 'Español'} · ${voiceName(voice)}`;
+    showNow();
   },
   notice({ msg }) {
     notice.textContent = msg;
     notice.hidden = false;
+    if (folded) return;
+    if (mode === 'settings') prevMode = 'panel';
+    else if (mode !== 'panel') setMode('panel');
   },
 };
 
-function setStatus(s, detail) {
+function setStatus(s, d) {
   status = s;
-  $('status').textContent = STATUS[s] || s;
-  $('detail').textContent = detail ? `· ${detail}` : '';
-  $('dot').className = `dot ${s}`;
-  const playing = s === 'reading' || s === 'transcribing' || s === 'thinking';
-  // `hidden` no aplica a elementos SVG: se usa display.
-  $('icon-pause').style.display = playing ? '' : 'none';
-  $('icon-play').style.display = playing ? 'none' : '';
-  if (s === 'error' && detail) handlers.notice({ msg: detail });
-  if (s === 'done' || s === 'stopped') {
-    caption.hidden = true;
+  detail = d || '';
+  island.dataset.status = s;
+  if (s === 'error' && d) handlers.notice({ msg: d });
+  if (s === 'done' || s === 'stopped' || s === 'error') {
+    content.querySelector('.skeleton')?.remove();
     current?.classList.remove('hl');
     currentPart?.classList.remove('hlp');
     current = null;
     currentPart = null;
+    now = null;
+  }
+  showNow();
+  layout();
+  scheduleHide();
+}
+
+/** «es-MX-DaliaNeural» → «Dalia»; «Microsoft Sabina» → «Sabina». */
+function voiceName(voice) {
+  const edge = /^[a-z]{2,3}-[A-Z]{2}-(.+?)(?:Multilingual)?Neural$/.exec(voice);
+  if (edge) return edge[1];
+  return voice.replace(/^Microsoft\s+/, '').replace(/\s+(Desktop|Online)\b.*$/, '');
+}
+
+// --------------------------------------------------------- forma de la isla
+
+function setMode(m) {
+  mode = m;
+  showNow();
+  layout();
+  scheduleHide();
+}
+
+/** Plegada y terminada, la isla se oculta sola al poco tiempo. */
+function scheduleHide() {
+  clearTimeout(hideTimer);
+  if (mode === 'pill' && status === 'done') hideTimer = setTimeout(close, AUTO_HIDE_MS);
+}
+
+function layout() {
+  island.classList.toggle('hidden', mode === 'hidden');
+  island.classList.toggle('open', mode === 'panel' || mode === 'settings');
+  island.classList.toggle('settings', mode === 'settings');
+  island.classList.toggle('folded', mode === 'pill' && folded);
+  if (mode === 'hidden') return;
+  let w;
+  let h;
+  if (mode === 'settings') {
+    w = panelWidth();
+    prefs.style.width = `${w}px`;
+    h = settingsHeight();
+  } else if (mode === 'panel') {
+    w = panelWidth();
+    panel.style.width = `${w}px`;
+    h = panelHeight();
+  } else if (folded && (status === 'reading' || status === 'paused')) {
+    w = Math.min(sc(FOLDED.w), maxWidth());
+    h = sc(FOLDED.h);
+  } else {
+    // Sólo cambia con el estado, no con cada palabra: la ventana no se redimensiona al leer.
+    w = measurePill();
+    h = sc(folded ? FOLDED.h : PILL.h);
+  }
+  pill.style.width = `${w}px`;
+  resize(w, h);
+}
+
+/** Suma de propiedades de CSS en px (márgenes, rellenos) de un elemento. */
+function px(el, ...props) {
+  const cs = getComputedStyle(el);
+  return props.reduce((sum, p) => sum + parseFloat(cs[p]), 0);
+}
+
+/** Lo más ancho que puede ser la isla en esta pantalla, con su margen. */
+const maxWidth = () => Math.round(screen.availWidth * 0.94) - 2 * sc(MARGIN.side);
+const panelWidth = () => Math.min(sc(PANEL.w), maxWidth());
+
+/**
+ * Alto que necesita el panel: encabezado, regla de tamaños, aviso, texto y controles. No depende del alto actual
+ * del panel (que puede estar a media animación), sólo de las piezas y del ancho fijo del texto.
+ */
+function panelHeight() {
+  const box = (el) => (el.hidden ? 0 : el.offsetHeight + px(el, 'marginTop', 'marginBottom'));
+  const h =
+    px(panel, 'paddingTop', 'paddingBottom') +
+    panel.querySelector('header').offsetHeight +
+    panel.querySelector('footer').offsetHeight +
+    box(sizer) +
+    box(volumer) +
+    box(notice) +
+    px(scroller, 'marginTop', 'paddingTop', 'paddingBottom') +
+    content.offsetHeight +
+    // KaTeX dibuja unos píxeles fuera de su caja: sin holgura saldría una barra de desplazamiento.
+    sc(8);
+  const maxH = Math.min(sc(PANEL.maxH), Math.round(screen.availHeight * 0.6));
+  return Math.round(Math.min(maxH, Math.max(sc(PANEL.minH), h)));
+}
+
+/** Alto de los ajustes: todos sus grupos, hasta el 85 % de la pantalla; con más, se desplazan. */
+function settingsHeight() {
+  const h =
+    px(prefs, 'paddingTop', 'paddingBottom') +
+    prefs.querySelector('header').offsetHeight +
+    px($('p-scroller'), 'marginTop', 'paddingTop', 'paddingBottom') +
+    $('p-content').offsetHeight +
+    prefs.querySelector('.prefs-foot').offsetHeight +
+    sc(4);
+  const maxH = Math.min(sc(SETTINGS_MAX_H), Math.round(screen.availHeight * 0.85));
+  return Math.round(Math.min(maxH, Math.max(sc(300), h)));
+}
+
+// Al llegar texto (o al dibujarse una fórmula) el panel se ajusta, agrupando los cambios.
+let fitTimer = null;
+const refit = () => {
+  clearTimeout(fitTimer);
+  fitTimer = setTimeout(() => (mode === 'panel' || mode === 'settings') && layout(), 60);
+};
+new ResizeObserver(refit).observe(content);
+new ResizeObserver(refit).observe(notice);
+new ResizeObserver(refit).observe(sizer);
+new ResizeObserver(refit).observe(volumer);
+new ResizeObserver(refit).observe($('p-content'));
+
+/** Ancho natural de la píldora con su contenido actual. */
+function measurePill() {
+  const clone = pill.cloneNode(true);
+  clone.removeAttribute('id');
+  clone.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
+  clone.style.cssText = 'width: max-content; visibility: hidden; transform: none; left: 0;';
+  island.appendChild(clone);
+  // Redondeado hacia arriba, con holgura: con un píxel de menos el texto sale con «…».
+  const w = Math.ceil(clone.getBoundingClientRect().width) + 2;
+  clone.remove();
+  return Math.min(Math.max(w, sc(PILL.minW)), sc(PILL.maxW), maxWidth());
+}
+
+let win = { w: 0, h: 0 };
+let shrinkTimer = null;
+
+/**
+ * La isla anima su tamaño dentro de una ventana transparente que la rodea. Al crecer, la
+ * ventana se agranda antes de la animación; al encoger, cuando termina. Así nunca se recorta
+ * y la ventana no tapa más pantalla de la necesaria.
+ */
+function resize(w, h) {
+  const ww = w + 2 * sc(MARGIN.side);
+  const wh = h + sc(MARGIN.top) + sc(MARGIN.bottom);
+  clearTimeout(shrinkTimer);
+  if (ww > win.w || wh > win.h) setWindow(Math.max(ww, win.w), Math.max(wh, win.h));
+  island.style.width = `${w}px`;
+  island.style.height = `${h}px`;
+  if (ww !== win.w || wh !== win.h) shrinkTimer = setTimeout(() => setWindow(ww, wh), MORPH_MS);
+}
+
+function setWindow(w, h) {
+  if (w === win.w && h === win.h) return;
+  win = { w, h };
+  invoke('island_resize', { w, h }).catch(() => {});
+}
+
+// ----------------------------------------------------------- tamaño de la isla
+
+/**
+ * Cambia el tamaño de toda la isla: todas sus medidas están en rem, así que basta con la letra
+ * raíz; luego se vuelve a calcular la forma (la isla anima el cambio). `save` lo guarda en la
+ * configuración (no hace falta cuando el valor viene de ella).
+ */
+function applyScale(v, save) {
+  const next = Math.min(2, Math.max(0.5, Number(v) || 1));
+  if (next !== scale) {
+    scale = next;
+    document.documentElement.style.fontSize = `${16 * scale}px`;
+    layout();
+  }
+  showScale();
+  if (save) invoke('set_ui_scale', { scale }).catch(() => {});
+}
+
+/** Nivel siguiente (+1) o anterior (−1) al actual, aunque el actual no sea uno de los niveles. */
+function stepScale(dir) {
+  const levels = SCALES.map((l) => l.v);
+  const next =
+    dir > 0 ? levels.find((v) => v > scale + 1e-6) : levels.reverse().find((v) => v < scale - 1e-6);
+  if (next != null) applyScale(next, true);
+}
+
+/** Regla de tamaños: punto del nivel actual, nombre y botones A / A en los extremos. */
+function showScale() {
+  const level = SCALES.find((l) => Math.abs(l.v - scale) < 1e-6);
+  for (const b of $('steps').children) b.setAttribute('aria-pressed', String(Number(b.dataset.v) === level?.v));
+  const pct = `${Math.round(scale * 100)} %`;
+  $('size-name').innerHTML = level ? `<b>${level.name}</b> · ${pct}` : `<b>${pct}</b>`;
+  $('size-down').disabled = scale <= SCALES[0].v + 1e-6;
+  $('size-up').disabled = scale >= SCALES[SCALES.length - 1].v - 1e-6;
+}
+
+/** Abre la regla de tamaño (`'size'`), la de volumen (`'vol'`) o ninguna (`null`): una a la vez. */
+function showRow(which) {
+  sizer.hidden = which !== 'size';
+  volumer.hidden = which !== 'vol';
+  $('size').setAttribute('aria-expanded', String(which === 'size'));
+  $('vol').setAttribute('aria-expanded', String(which === 'vol'));
+  refit();
+}
+const toggleRow = (which) => {
+  if (which === 'vol') refreshVolume();
+  showRow((which === 'size' ? sizer : volumer).hidden ? which : null);
+};
+
+for (const l of SCALES) {
+  const b = document.createElement('button');
+  b.dataset.v = l.v;
+  b.title = `${l.name} (${Math.round(l.v * 100)} %)`;
+  b.setAttribute('aria-label', `Tamaño ${l.name}`);
+  b.onclick = () => applyScale(l.v, true);
+  $('steps').appendChild(b);
+}
+showScale();
+
+// ----------------------------------------------------------------- volumen
+
+/**
+ * La barra de volumen es la del sistema (la de la barra de tareas y las teclas de volumen):
+ * muestra su valor y lo cambia. Mientras la isla está visible se vuelve a leer cada poco, por si
+ * se cambia desde fuera.
+ */
+const sys = { level: 1, muted: false, ok: false };
+/** Cambio en curso: el nivel que falta mandar (las barras mandan muchos `input` seguidos). */
+let pending = null;
+let sending = false;
+/** Momento del último cambio desde la isla: mientras tanto no se lee (no «brinca» la barra). */
+let touched = 0;
+let dragging = false;
+
+function showVolume() {
+  const pct = Math.round(sys.level * 100);
+  const range = $('volume');
+  range.value = String(pct);
+  range.style.setProperty('--f', String(sys.level));
+  range.setAttribute('aria-valuetext', sys.muted ? `${pct} %, en silencio` : `${pct} %`);
+  const silent = sys.muted || pct === 0;
+  $('vol-name').innerHTML = !sys.ok
+    ? '<b>Sin acceso al volumen</b>'
+    : silent
+      ? '<b>Silencio</b>'
+      : `<b>Volumen</b> · ${pct} %`;
+  $('vol').dataset.level = silent ? '0' : sys.level <= 0.5 ? '1' : '2';
+  for (const id of ['volume', 'vol-down', 'vol-up']) $(id).disabled = !sys.ok;
+  if (sys.ok) {
+    $('vol-down').disabled = pct <= 0;
+    $('vol-up').disabled = pct >= 100;
   }
 }
+
+function applySys(v) {
+  sys.level = v.level;
+  sys.muted = v.muted;
+  sys.ok = true;
+  showVolume();
+}
+
+/** Lee el volumen del sistema, salvo que se esté cambiando desde la isla. */
+function refreshVolume() {
+  if (dragging || sending || Date.now() - touched < 800) return;
+  invoke('system_volume')
+    .then((v) => !dragging && !sending && Date.now() - touched >= 800 && applySys(v))
+    .catch(() => {
+      sys.ok = false;
+      showVolume();
+    });
+}
+
+/** Manda el cambio al sistema; si llegan más mientras tanto, sólo el último. */
+function sendVolume(change) {
+  touched = Date.now();
+  pending = { ...(pending || {}), ...change };
+  if (sending) return;
+  sending = true;
+  const next = pending;
+  pending = null;
+  invoke('set_system_volume', next)
+    .then(applySys)
+    .catch(() => {})
+    .finally(() => {
+      sending = false;
+      touched = Date.now();
+      if (pending) sendVolume({});
+    });
+}
+
+/** Nivel de 0 a 1. Al subirlo se quita el silencio, como en la barra de tareas. */
+function setVolume(level) {
+  sys.level = Math.min(1, Math.max(0, Math.round(level * 100) / 100));
+  const change = { level: sys.level };
+  if (sys.muted && sys.level > 0) {
+    sys.muted = false;
+    change.muted = false;
+  }
+  showVolume();
+  sendVolume(change);
+}
+
+const stepVolume = (dir) => setVolume(Math.round((sys.level + dir * 0.05) * 20) / 20);
+
+function toggleMute() {
+  sys.muted = !sys.muted;
+  showVolume();
+  sendVolume({ muted: sys.muted });
+}
+
+showVolume();
+const range = $('volume');
+range.addEventListener('pointerdown', () => (dragging = true));
+window.addEventListener('pointerup', () => (dragging = false));
+range.addEventListener('input', (e) => setVolume(Number(e.target.value) / 100));
+setInterval(() => mode !== 'hidden' && refreshVolume(), 700);
+
+// ----------------------------------------------------------------- ajustes
+
+/** Abre los ajustes en la isla (desde ⚙ o desde «Ajustes…» de la bandeja). */
+function openSettings() {
+  if (mode === 'settings') return;
+  prevMode = mode;
+  clearTimeout(hideTimer);
+  showRow(null);
+  mode = 'settings';
+  layout();
+  // Al cargar aparecen los mensajes (key, voces): se vuelve a medir.
+  Settings.load().then(refit);
+}
+
+/** Vuelve a la forma de antes (sin guardar); si la isla estaba oculta, se oculta. */
+function closeSettings() {
+  if (mode !== 'settings') return;
+  if (prevMode === 'hidden') close();
+  else setMode(prevMode);
+}
+
+/** Velocidad del menú «1×» del panel; si no es una de la lista, se agrega. */
+function showRate(rate) {
+  const value = String(rate);
+  const sel = $('rate');
+  if (![...sel.options].some((o) => o.value === value)) sel.add(new Option(`${value}×`, value));
+  sel.value = value;
+}
+
+function close() {
+  clearTimeout(hideTimer);
+  mode = 'hidden';
+  layout();
+  invoke('reader_close');
+}
+
+// ------------------------------------------- títulos: panel y píldora
+
+/** Actualiza el título del panel y el texto de la píldora con lo que suena. */
+function showNow() {
+  const math = now && now.s.kind === 'math' ? now.s : null;
+  const reading = status === 'reading' || status === 'paused';
+  const piece = math ? math.pieces[math.piece] || math.spoken : '';
+
+  $('title').textContent = reading && piece ? piece : STATUS[status] || status;
+  // El detalle de un error ya va en el aviso, debajo.
+  $('sub').textContent = [reading && math ? 'Leyendo fórmula' : '', langLabel, status === 'error' ? '' : detail]
+    .filter(Boolean)
+    .join(' · ');
+
+  const text = $('pill-text');
+  if (folded && reading && now) {
+    if (math) text.textContent = piece || STATUS[status];
+    else text.replaceChildren(...snippet(now.s, now.word));
+  } else {
+    text.textContent = STATUS[status] || status;
+  }
+}
+
+/** «…qué tan **parecidos** son dos…»: la palabra que suena con unas cuantas alrededor. */
+function snippet(s, word) {
+  const words = s.words.map((w) => w.textContent);
+  if (word == null || !words.length) return [words.slice(0, 8).join(' ')];
+  const a = Math.max(0, word - 3);
+  const b = Math.min(words.length, word + 5);
+  const b0 = document.createElement('b');
+  b0.textContent = words[word];
+  const before = words.slice(a, word).join(' ');
+  const after = words.slice(word + 1, b).join(' ');
+  return [
+    `${a > 0 ? '…' : ''}${before}${before ? ' ' : ''}`,
+    b0,
+    `${after ? ' ' : ''}${after}${b < words.length ? '…' : ''}`,
+  ];
+}
+
+// ------------------------------------------------------------------ texto
 
 function block(tag, cls) {
   content.querySelector('.skeleton, .placeholder')?.remove();
@@ -212,19 +643,22 @@ function highlight(segId, word) {
   const s = segs.get(segId);
   if (!s) return;
   if (s.kind === 'math') return highlightMath(s, word);
+  now = { s, word };
   const target = word == null ? s.el : s.words[word] || s.el;
-  if (target === current) return;
-  current?.classList.remove('hl');
-  currentPart?.classList.remove('hlp');
-  currentPart = null;
-  target.classList.add('hl');
-  current = target;
-  caption.hidden = true;
-  ensureVisible(target);
+  if (target !== current) {
+    current?.classList.remove('hl');
+    currentPart?.classList.remove('hlp');
+    currentPart = null;
+    target.classList.add('hl');
+    current = target;
+    ensureVisible(target);
+  }
+  showNow();
 }
 
 /** La fórmula completa lleva contorno y el fragmento de la frase que suena, fondo amarillo. */
 function highlightMath(s, piece) {
+  now = { s };
   if (current !== s.el) {
     current?.classList.remove('hl');
     currentPart?.classList.remove('hlp');
@@ -247,29 +681,13 @@ function highlightMath(s, piece) {
       currentPart = null;
     }
   }
-  showCaption(s);
-}
-
-/** Subtítulo con la lectura de la fórmula; la frase que suena va marcada. */
-function showCaption(s) {
-  const pieces = s.pieces.length ? s.pieces : [s.spoken || '…'];
-  caption.replaceChildren();
-  pieces.forEach((text, i) => {
-    if (i) caption.append(' ');
-    if (pieces.length > 1 && i === s.piece) {
-      const mark = document.createElement('mark');
-      mark.textContent = text;
-      caption.append(mark);
-    } else {
-      caption.append(text);
-    }
-  });
-  caption.hidden = false;
+  showNow();
 }
 
 function ensureVisible(el) {
+  if (mode !== 'panel') return;
   const r = el.getBoundingClientRect();
-  const c = content.getBoundingClientRect();
+  const c = scroller.getBoundingClientRect();
   if (r.top < c.top + 8 || r.bottom > c.bottom - 8) {
     el.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
@@ -294,6 +712,10 @@ function plainText() {
 // ----------------------------------------------------------------- controles
 
 $('play').onclick = () => invoke('player_toggle');
+$('pill-play').onclick = (e) => {
+  e.stopPropagation();
+  invoke('player_toggle');
+};
 $('stop').onclick = () => invoke('player_stop');
 $('prev').onclick = () => invoke('player_seek', { delta: -1 });
 $('next').onclick = () => invoke('player_seek', { delta: 1 });
@@ -310,10 +732,26 @@ $('copy').onclick = async () => {
     handlers.notice({ msg: `No se pudo copiar: ${e}` });
   }
 };
-$('pin').onclick = () => {
-  const on = !$('pin').classList.contains('on');
-  $('pin').classList.toggle('on', on);
-  invoke('reader_pin', { on });
+$('close').onclick = close;
+$('prefs-open').onclick = openSettings;
+listen('reader:settings', openSettings);
+$('size').onclick = () => toggleRow('size');
+$('vol').onclick = () => toggleRow('vol');
+$('vol-down').onclick = () => stepVolume(-1);
+$('vol-up').onclick = () => stepVolume(1);
+$('size-down').onclick = () => stepScale(-1);
+$('size-up').onclick = () => stepScale(1);
+$('fold').onclick = () => {
+  showRow(null);
+  folded = true;
+  setMode('pill');
+};
+// Plegada, un clic en la píldora (o en la flecha) vuelve a abrir el texto.
+pill.onclick = () => {
+  if (mode !== 'pill' || !folded) return;
+  folded = false;
+  setMode('panel');
+  current && ensureVisible(current);
 };
 
 // Clic en una palabra (o en una parte de una fórmula): leer desde ahí.
@@ -329,12 +767,39 @@ content.addEventListener('click', (e) => {
 });
 
 window.addEventListener('keydown', (e) => {
+  // En los ajustes se escribe: las teclas del lector no aplican, sólo Esc (cerrar sin guardar).
+  if (mode === 'settings') {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeSettings();
+    }
+    return;
+  }
+  // Ctrl + / Ctrl − / Ctrl 0 (⌘ en Mac): tamaño de la isla, como el zoom de un navegador.
+  if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+    const dir = { '+': 1, '=': 1, '-': -1, _: -1 }[e.key];
+    if (dir || e.key === '0') {
+      e.preventDefault();
+      if (dir) stepScale(dir);
+      else applyScale(1, true);
+      return;
+    }
+  }
   if (e.target.tagName === 'SELECT') return;
+  // En la barra de volumen las flechas la mueven (lo hace el navegador).
+  if (e.target.id === 'volume' && /^(Arrow|Home|End|Page)/.test(e.key)) return;
   if (e.key === ' ') {
     e.preventDefault();
     invoke('player_toggle');
   } else if (e.key === 'Escape') {
-    invoke('reader_close');
+    // Primero cierra la regla de tamaño o de volumen, si hay una abierta.
+    if (!sizer.hidden || !volumer.hidden) showRow(null);
+    else close();
+  } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+    e.preventDefault();
+    stepVolume(e.key === 'ArrowUp' ? 1 : -1);
+  } else if (e.key === 'm' || e.key === 'M') {
+    toggleMute();
   } else if (e.key === 'ArrowLeft') {
     // ← / → saltan 2 palabras; con Ctrl (o ⌘ en Mac), una oración.
     if (e.ctrlKey || e.metaKey) invoke('player_seek', { delta: -1 });
@@ -347,12 +812,16 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
+// La píldora se mide con el texto: si la letra carga después, se vuelve a medir.
+document.fonts.addEventListener('loadingdone', () => layout());
+
+// Cambiado desde Ajustes (o guardado aquí mismo, que no cambia nada).
+listen('ui:scale', ({ payload }) => applyScale(payload, false));
+
 invoke('get_config').then((cfg) => {
-  const rate = String(cfg.tts.rate);
-  const sel = $('rate');
-  if (![...sel.options].some((o) => o.value === rate)) sel.add(new Option(`${rate}×`, rate));
-  sel.value = rate;
-  $('pin').classList.toggle('on', cfg.ui.always_on_top);
+  applyScale(cfg.ui?.scale ?? 1, false);
+  refreshVolume();
+  showRate(cfg.tts.rate);
   const placeholder = document.querySelector('.placeholder');
   if (placeholder) {
     placeholder.textContent = `Pulsa ${cfg.hotkey} y selecciona una zona de la pantalla para escucharla.`;
