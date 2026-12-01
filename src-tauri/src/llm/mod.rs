@@ -2,6 +2,7 @@ pub mod claude;
 pub mod math_speech;
 pub mod prompts;
 pub mod transcribe;
+pub mod translate;
 
 pub use claude::ClaudeClient;
 pub use math_speech::MathSpeaker;

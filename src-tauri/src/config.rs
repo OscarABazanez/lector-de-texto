@@ -24,6 +24,24 @@ pub struct Config {
     pub llm: LlmConfig,
     pub tts: TtsConfig,
     pub ui: UiConfig,
+    pub translate: TranslateConfig,
+}
+
+/// Traducir en su lugar (Ctrl+Alt+T): OCR local y traducción con Claude.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TranslateConfig {
+    pub hotkey: String,
+    /// Idioma al que se traduce.
+    pub target: Lang,
+    /// Sacar el OCR de la memoria tras un minuto sin usarlo.
+    pub free_memory: bool,
+}
+
+impl Default for TranslateConfig {
+    fn default() -> Self {
+        Self { hotkey: "Ctrl+Alt+T".into(), target: Lang::Es, free_memory: true }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -70,6 +88,7 @@ impl Default for Config {
             llm: LlmConfig::default(),
             tts: TtsConfig::default(),
             ui: UiConfig::default(),
+            translate: TranslateConfig::default(),
         }
     }
 }
@@ -208,6 +227,17 @@ mod tests {
         assert_eq!(cfg.tts.engine, Engine::System);
         assert_eq!(cfg.tts.system_es, "Microsoft Raul");
         assert!(toml::to_string(&cfg).unwrap().contains("engine = \"system\""));
+    }
+
+    #[test]
+    fn traduccion_en_configuraciones_anteriores() {
+        let cfg: Config = toml::from_str("hotkey = \"Ctrl+Alt+L\"\n").unwrap();
+        assert_eq!(cfg.translate.hotkey, "Ctrl+Alt+T");
+        assert_eq!(cfg.translate.target, Lang::Es);
+        assert!(cfg.translate.free_memory);
+        let cfg: Config = toml::from_str("[translate]\ntarget = \"en\"\n").unwrap();
+        assert_eq!(cfg.translate.target, Lang::En);
+        assert_eq!(cfg.translate.hotkey, "Ctrl+Alt+T");
     }
 
     #[test]

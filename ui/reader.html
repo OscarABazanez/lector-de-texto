@@ -60,6 +60,9 @@
         <option value="1.75">1.75×</option>
         <option value="2">2×</option>
       </select>
+      <button id="translate-open" class="round" title="Traducir en su lugar (Ctrl+Alt+T)" aria-label="Traducir en su lugar">
+        <svg class="stroke" viewBox="0 0 24 24"><path d="m5 8 6 6"></path><path d="m4 14 6-6 2-3"></path><path d="M2 5h12"></path><path d="M7 2h1"></path><path d="m22 22-5-10-5 10"></path><path d="M14 18h6"></path></svg>
+      </button>
       <button id="vol" class="round" data-level="2" title="Volumen del sistema (↑ / ↓, M silencia)" aria-label="Control de volumen" aria-expanded="false">
         <svg class="stroke" viewBox="0 0 24 24"><path class="spk" d="M11 5 6 9H3v6h3l5 4V5Z"></path><path class="w1" d="M15.5 9.5a3.5 3.5 0 0 1 0 5"></path><path class="w2" d="M18.5 6.5a7.5 7.5 0 0 1 0 11"></path><path class="mute" d="m16 9.5 5 5m0-5-5 5"></path></svg>
       </button>
@@ -96,6 +99,11 @@
     </div>
 
     <div id="notice" class="notice" hidden></div>
+    <!-- Texto en japonés o chino: no hay voz para leerlo, pero se puede traducir en su lugar. -->
+    <div id="tr-offer" class="notice offer" hidden>
+      <span id="tr-offer-text">El texto está en japonés y Lector no tiene voz para ese idioma.</span>
+      <button class="pbtn primary" id="tr-offer-btn">Traducir en su lugar</button>
+    </div>
 
     <!-- `scroller` se desplaza; `content` tiene la altura del texto (con ella se ajusta el panel). -->
     <main id="scroller">
@@ -156,6 +164,27 @@
           </div>
         </div>
 
+        <h3>Traducir en su lugar</h3>
+        <div class="group">
+          <div class="item">
+            <span class="label">Atajo<small>Selecciona una zona y la traducción queda encima, en el mismo sitio</small></span>
+            <input type="text" id="s-tr_hotkey" class="hotkey" readonly aria-label="Atajo para traducir">
+          </div>
+          <div class="item">
+            <span class="label">Traducir al</span>
+            <div class="seg" role="radiogroup"><label><input type="radio" name="s-tr_target" value="es"><span>Español</span></label><label><input type="radio" name="s-tr_target" value="en"><span>Inglés</span></label></div>
+          </div>
+          <div class="item">
+            <span class="label">Reconocimiento de texto, en tu equipo<small id="s-ocr_status">PaddleOCR · japonés, chino, inglés, español y 40 idiomas más</small></span>
+            <button class="pbtn" id="s-ocr_btn">Descargar</button>
+          </div>
+          <label class="item">
+            <span class="label">Liberar memoria al terminar<small>Saca el OCR de la RAM tras un minuto sin usarlo</small></span>
+            <input type="checkbox" class="switch" id="s-tr_free">
+          </label>
+        </div>
+        <p class="foot" id="s-ocr_msg"></p>
+        <p class="foot">Las letras se reconocen en tu equipo; a Claude sólo se envía el texto, no la imagen.</p>
         <h3>Claude</h3>
         <div class="group">
           <div class="item">

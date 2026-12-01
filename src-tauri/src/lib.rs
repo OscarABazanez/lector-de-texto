@@ -10,6 +10,7 @@ pub mod pipeline;
 pub mod player;
 pub mod secrets;
 pub mod sysvol;
+pub mod translate;
 pub mod tts;
 #[cfg(windows)]
 pub mod winrt;

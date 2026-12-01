@@ -276,6 +276,11 @@ header .wave i { width: 0.1875rem; }
 #volume:focus-visible { outline: none; }
 #volume:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px var(--focus); }
 
+.notice.offer { display: flex; align-items: center; gap: 0.625rem; background: var(--chip); color: var(--snippet); }
+.notice.offer[hidden] { display: none; }
+.notice.offer span { flex: 1; min-width: 0; }
+.notice.offer .pbtn { flex: none; }
+
 .notice {
   flex: none;
   margin: 0.5rem 0.25rem 0;

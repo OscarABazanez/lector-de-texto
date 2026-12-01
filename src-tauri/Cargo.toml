@@ -1,6 +1,6 @@
 [package]
 name = "lector"
-version = "0.7.0"
+version = "0.8.1"
 description = "Lector de pantalla con fórmulas matemáticas"
 edition = "2021"
 default-run = "lector"
@@ -24,7 +24,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 toml = "1"
 anyhow = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "fs", "io-util"] }
 tokio-util = "0.7"
 futures-util = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
@@ -36,8 +36,12 @@ base64 = "0.23"
 rodio = { version = "0.23", default-features = false, features = ["playback", "wav", "mp3"] }
 msedge-tts = { version = "0.4", default-features = false, features = ["tokio-runtime"] }
 directories = "6"
+# Hash de los modelos del OCR descargados.
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
+# OCR local para «Traducir en su lugar» (PaddleOCR en ONNX). Se enlaza estático: no hay DLL aparte.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "api-31"] }
 windows = { version = "0.62", features = [
   "Foundation",
   "Foundation_Collections",
@@ -49,6 +53,10 @@ windows = { version = "0.62", features = [
   "Globalization",
   "Security_Cryptography",
   "Win32_System_Com",
+  # Memoria del proceso (ejemplo translate).
+  "Win32_System_ProcessStatus",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Threading",
   # Volumen del sistema (IAudioEndpointVolume).
   "Win32_Media_Audio",
   "Win32_Media_Audio_Endpoints",

@@ -11,6 +11,7 @@ const notice = $('notice');
 const sizer = $('sizer');
 const prefs = $('prefs');
 const volumer = $('volumer');
+const trOffer = $('tr-offer');
 
 const STATUS = {
   transcribing: 'Leyendo la imagen…',
@@ -83,6 +84,7 @@ const handlers = {
     langLabel = '';
     content.innerHTML = '<div class="skeleton"><div></div><div></div><div></div></div>';
     notice.hidden = true;
+    trOffer.hidden = true;
     showRow(null);
     folded = false;
     mode = 'pill';
@@ -129,6 +131,7 @@ function setStatus(s, d) {
   detail = d || '';
   island.dataset.status = s;
   if (s === 'error' && d) handlers.notice({ msg: d });
+  if (s === 'done') offerTranslation();
   if (s === 'done' || s === 'stopped' || s === 'error') {
     content.querySelector('.skeleton')?.remove();
     current?.classList.remove('hl');
@@ -140,6 +143,18 @@ function setStatus(s, d) {
   showNow();
   layout();
   scheduleHide();
+}
+
+/** Si casi todo el texto está en japonés o chino (sin voz para leerlo), ofrece traducirlo. */
+function offerTranslation() {
+  const text = plainText().replace(/\s+/g, '');
+  if (text.length < 4) return;
+  const cjk = (text.match(/[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/g) || []).length;
+  if (cjk / text.length < 0.3) return;
+  const kana = /[\u3040-\u30ff]/.test(text);
+  $('tr-offer-text').textContent = `El texto está en ${kana ? 'japonés' : 'chino'} y Lector no tiene voz para ese idioma.`;
+  trOffer.hidden = false;
+  if (!folded && mode === 'pill') setMode('panel');
 }
 
 /** «es-MX-DaliaNeural» → «Dalia»; «Microsoft Sabina» → «Sabina». */
@@ -215,6 +230,7 @@ function panelHeight() {
     box(sizer) +
     box(volumer) +
     box(notice) +
+    box(trOffer) +
     px(scroller, 'marginTop', 'paddingTop', 'paddingBottom') +
     content.offsetHeight +
     // KaTeX dibuja unos píxeles fuera de su caja: sin holgura saldría una barra de desplazamiento.
@@ -244,6 +260,7 @@ const refit = () => {
 };
 new ResizeObserver(refit).observe(content);
 new ResizeObserver(refit).observe(notice);
+new ResizeObserver(refit).observe(trOffer);
 new ResizeObserver(refit).observe(sizer);
 new ResizeObserver(refit).observe(volumer);
 new ResizeObserver(refit).observe($('p-content'));
@@ -733,6 +750,8 @@ $('copy').onclick = async () => {
   }
 };
 $('close').onclick = close;
+$('translate-open').onclick = () => invoke('translate_last');
+$('tr-offer-btn').onclick = () => invoke('translate_last');
 $('prefs-open').onclick = openSettings;
 listen('reader:settings', openSettings);
 $('size').onclick = () => toggleRow('size');

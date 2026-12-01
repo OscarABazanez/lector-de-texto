@@ -12,7 +12,7 @@ use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl,
     WebviewWindowBuilder, WindowEvent, Wry,
 };
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use crate::capture::{self, FracRect};
 use crate::config::{Config, Engine, UiConfig};
@@ -24,7 +24,54 @@ use crate::pipeline::{self, Ctrl, Deps, Input, Reading, Settings, Ui, UiEvent};
 use crate::player::{PlayItem, Player};
 use crate::sysvol::{self, SysVolume};
 use crate::secrets::{self, KeySource};
+use crate::translate::{self, TrEvent, TrUi};
 use crate::tts::{Tts, VoiceInfo};
+
+/// Para qué se seleccionó la zona: leerla en voz alta o traducirla en su lugar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Read,
+    Translate,
+}
+
+/// Rectángulo en píxeles físicos de la pantalla.
+#[derive(Clone, Copy, Debug)]
+struct PhysRect {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+}
+
+/// La última zona leída, por si se pide traducirla desde la isla.
+struct Capture {
+    image: RgbaImage,
+    rect: PhysRect,
+    area: MonArea,
+}
+
+/// Traducción en pantalla: la tarjeta, su trabajo y los eventos ya enviados (la página los pide al
+/// cargar, por si se perdió alguno antes de escuchar).
+struct TrSession {
+    id: u64,
+    label: String,
+    png: Arc<Vec<u8>>,
+    hello: TrHello,
+    events: Vec<(u64, TrEvent)>,
+    area: MonArea,
+    _job: Option<translate::Job>,
+}
+
+/// Lo que la tarjeta necesita para dibujarse (píxeles físicos dentro de su ventana).
+#[derive(Clone, serde::Serialize)]
+struct TrHello {
+    id: u64,
+    card: [i32; 4],
+    /// Dónde va la píldora: `below`, `above` o `inside` (si no cabe fuera de la tarjeta).
+    pill: &'static str,
+    target: Lang,
+    events: Vec<(u64, TrEvent)>,
+}
 
 /// Captura en espera de que el usuario termine de seleccionar.
 struct Selection {
@@ -35,6 +82,9 @@ struct Selection {
     image: RgbaImage,
     /// Monitor de la captura: ahí aparece la isla.
     area: MonArea,
+    /// Posición y tamaño físicos del monitor (la selección llega en fracciones de él).
+    monitor: PhysRect,
+    mode: Mode,
 }
 
 /// Área de trabajo de un monitor (sin la barra de tareas), en píxeles físicos.
@@ -43,13 +93,14 @@ struct MonArea {
     x: i32,
     y: i32,
     w: u32,
+    h: u32,
     scale: f64,
 }
 
 impl MonArea {
     fn of(m: &tauri::Monitor) -> Self {
         let a = m.work_area();
-        Self { x: a.position.x, y: a.position.y, w: a.size.width, scale: m.scale_factor() }
+        Self { x: a.position.x, y: a.position.y, w: a.size.width, h: a.size.height, scale: m.scale_factor() }
     }
 }
 
@@ -62,6 +113,7 @@ struct Island {
 
 struct TrayItems {
     read: MenuItem<Wry>,
+    translate: MenuItem<Wry>,
     system: CheckMenuItem<Wry>,
     edge: CheckMenuItem<Wry>,
     precise: CheckMenuItem<Wry>,
@@ -78,6 +130,8 @@ struct AppState {
     next_id: AtomicU64,
     tray: Mutex<Option<TrayItems>>,
     island: Mutex<Island>,
+    last_capture: Mutex<Option<Capture>>,
+    translation: Mutex<Option<TrSession>>,
 }
 
 struct TauriUi(AppHandle);
@@ -93,16 +147,27 @@ pub fn run() {
     tauri::Builder::default()
         // La ventana de selección pide aquí la captura congelada: shot://localhost/<id>.
         .register_uri_scheme_protocol("shot", |ctx, request| {
-            let want: Option<u64> = request.uri().path().trim_matches('/').parse().ok();
-            let jpeg = ctx.app_handle().try_state::<AppState>().and_then(|st| {
-                let sel = st.selection.lock().unwrap();
-                sel.as_ref().filter(|s| Some(s.id) == want).map(|s| s.jpeg.clone())
-            });
+            // `t<id>`: la zona que se está traduciendo, en PNG, para la tarjeta.
+            let path = request.uri().path().trim_matches('/').to_owned();
+            let st = ctx.app_handle().try_state::<AppState>();
+            let found = if let Some(tr) = path.strip_prefix('t') {
+                let want: Option<u64> = tr.parse().ok();
+                st.and_then(|st| {
+                    let t = st.translation.lock().unwrap();
+                    t.as_ref().filter(|t| Some(t.id) == want).map(|t| (t.png.clone(), "image/png"))
+                })
+            } else {
+                let want: Option<u64> = path.parse().ok();
+                st.and_then(|st| {
+                    let sel = st.selection.lock().unwrap();
+                    sel.as_ref().filter(|s| Some(s.id) == want).map(|s| (s.jpeg.clone(), "image/jpeg"))
+                })
+            };
             let builder = tauri::http::Response::builder()
                 .header("Cache-Control", "no-store")
                 .header("Access-Control-Allow-Origin", "*");
-            match jpeg {
-                Some(bytes) => builder.header("Content-Type", "image/jpeg").body(bytes.as_ref().clone()),
+            match found {
+                Some((bytes, mime)) => builder.header("Content-Type", mime).body(bytes.as_ref().clone()),
                 None => builder.status(404).body(Vec::new()),
             }
             .expect("respuesta HTTP")
@@ -112,9 +177,13 @@ pub fn run() {
         }))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
-                        begin_selection(app.clone());
+                        let translate = app.try_state::<AppState>().is_some_and(|st| {
+                            let hotkey = st.cfg.lock().unwrap().translate.hotkey.clone();
+                            hotkey.parse::<Shortcut>().is_ok_and(|s| s.id() == shortcut.id())
+                        });
+                        begin_selection(app.clone(), if translate { Mode::Translate } else { Mode::Read });
                     }
                 })
                 .build(),
@@ -143,6 +212,8 @@ pub fn run() {
                 next_id: AtomicU64::new(1),
                 tray: Mutex::new(None),
                 island: Mutex::new(Island { area: None, size: (ISLAND_W, ISLAND_H) }),
+                last_capture: Mutex::new(None),
+                translation: Mutex::new(None),
             });
             // Las ventanas se crean aquí y no en tauri.conf.json: sus páginas llaman
             // comandos al cargar y el estado ya debe existir.
@@ -150,6 +221,9 @@ pub fn run() {
             build_tray(&handle, &cfg)?;
             if let Err(e) = app.global_shortcut().register(cfg.hotkey.as_str()) {
                 eprintln!("no se pudo registrar el atajo {}: {e}", cfg.hotkey);
+            }
+            if let Err(e) = app.global_shortcut().register(cfg.translate.hotkey.as_str()) {
+                eprintln!("no se pudo registrar el atajo de traducción {}: {e}", cfg.translate.hotkey);
             }
             // Sólo en desarrollo: LECTOR_DEMO=<imagen> la lee al arrancar, como si se hubiera
             // seleccionado en pantalla. Sirve para probar la isla sin usar el mouse.
@@ -167,6 +241,28 @@ pub fn run() {
                     }
                 });
             }
+            // Sólo en desarrollo: LECTOR_DEMO_TR=<imagen> la traduce al arrancar, con la tarjeta en
+            // el centro del monitor principal (como si se hubiera seleccionado con Ctrl+Alt+T).
+            #[cfg(debug_assertions)]
+            if let Ok(path) = std::env::var("LECTOR_DEMO_TR") {
+                let app = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    let img = match image::open(&path) {
+                        Ok(img) => img.to_rgba8(),
+                        Err(e) => return eprintln!("LECTOR_DEMO_TR {path}: {e}"),
+                    };
+                    let Some(m) = app.primary_monitor().ok().flatten() else { return };
+                    let area = MonArea::of(&m);
+                    let card = PhysRect {
+                        x: area.x + (area.w as i32 - img.width() as i32).max(0) / 2,
+                        y: area.y + 40,
+                        w: img.width(),
+                        h: img.height(),
+                    };
+                    start_translation(&app, img, card, area);
+                });
+            }
             tauri::async_runtime::spawn(check_llm(handle, llm));
             Ok(())
         })
@@ -176,6 +272,9 @@ pub fn run() {
                     api.prevent_close();
                     let _ = window.hide();
                     stop_reading(window.app_handle());
+                } else if window.label().starts_with("translate-") {
+                    // Alt+F4 sobre la tarjeta: se cierra como con Esc.
+                    end_translation(window.app_handle());
                 }
             }
         })
@@ -202,6 +301,13 @@ pub fn run() {
             llm_status,
             set_api_key,
             api_key_status,
+            translate_hello,
+            translate_close,
+            translate_read,
+            translate_last,
+            translate_models,
+            translate_models_download,
+            translate_models_remove,
         ])
         .build(tauri::generate_context!())
         .expect("error al iniciar Lector")
@@ -256,8 +362,13 @@ fn read_label(cfg: &Config) -> String {
     format!("Leer zona de pantalla ({})", cfg.hotkey)
 }
 
+fn translate_label(cfg: &Config) -> String {
+    format!("Traducir zona en su lugar ({})", cfg.translate.hotkey)
+}
+
 fn build_tray(app: &AppHandle, cfg: &Config) -> tauri::Result<()> {
     let read = MenuItem::with_id(app, "read", read_label(cfg), true, None::<&str>)?;
+    let translate = MenuItem::with_id(app, "translate", translate_label(cfg), true, None::<&str>)?;
     let system = CheckMenuItem::with_id(
         app,
         "engine_system",
@@ -288,6 +399,7 @@ fn build_tray(app: &AppHandle, cfg: &Config) -> tauri::Result<()> {
         app,
         &[
             &read,
+            &translate,
             &PredefinedMenuItem::separator(app)?,
             &system,
             &edge,
@@ -313,20 +425,21 @@ fn build_tray(app: &AppHandle, cfg: &Config) -> tauri::Result<()> {
                 ..
             } = event
             {
-                begin_selection(tray.app_handle().clone());
+                begin_selection(tray.app_handle().clone(), Mode::Read);
             }
         });
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
     }
     tray.build(app)?;
-    *app.state::<AppState>().tray.lock().unwrap() = Some(TrayItems { read, system, edge, precise });
+    *app.state::<AppState>().tray.lock().unwrap() = Some(TrayItems { read, translate, system, edge, precise });
     Ok(())
 }
 
 fn on_menu(app: &AppHandle, id: &str) {
     match id {
-        "read" => begin_selection(app.clone()),
+        "read" => begin_selection(app.clone(), Mode::Read),
+        "translate" => begin_selection(app.clone(), Mode::Translate),
         "engine_system" => {
             update_config(app, |c| c.tts.engine = Engine::System);
         }
@@ -339,6 +452,7 @@ fn on_menu(app: &AppHandle, id: &str) {
         "settings" => open_settings(app),
         "quit" => {
             stop_reading(app);
+            end_translation(app);
             app.exit(0);
         }
         _ => {}
@@ -348,6 +462,7 @@ fn on_menu(app: &AppHandle, id: &str) {
 fn sync_tray(app: &AppHandle, cfg: &Config) {
     if let Some(t) = app.state::<AppState>().tray.lock().unwrap().as_ref() {
         let _ = t.read.set_text(read_label(cfg));
+        let _ = t.translate.set_text(translate_label(cfg));
         let _ = t.system.set_checked(cfg.tts.engine == Engine::System);
         let _ = t.edge.set_checked(cfg.tts.engine == Engine::Edge);
         let _ = t.precise.set_checked(cfg.llm.precise_mode);
@@ -393,9 +508,9 @@ fn open_settings(app: &AppHandle) {
 
 // ------------------------------------------------------- selección y lectura
 
-fn begin_selection(app: AppHandle) {
+fn begin_selection(app: AppHandle, mode: Mode) {
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = show_overlay(&app).await {
+        if let Err(e) = show_overlay(&app, mode).await {
             eprintln!("selección: {e:#}");
             let hint = if cfg!(target_os = "macos") {
                 " En macOS da permiso en Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla."
@@ -413,12 +528,16 @@ fn begin_selection(app: AppHandle) {
     });
 }
 
-async fn show_overlay(app: &AppHandle) -> anyhow::Result<()> {
+async fn show_overlay(app: &AppHandle, mode: Mode) -> anyhow::Result<()> {
     let overlay = app.get_webview_window("overlay").context("falta la ventana de selección")?;
     if overlay.is_visible()? {
         return Ok(());
     }
     stop_reading(app);
+    // Una tarjeta de traducción abierta saldría en la captura.
+    if end_translation(app) {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
     if let Some(reader) = app.get_webview_window("reader") {
         if reader.is_visible()? {
             reader.hide()?;
@@ -434,7 +553,9 @@ async fn show_overlay(app: &AppHandle) -> anyhow::Result<()> {
         let st = app.state::<AppState>();
         let (tts, engine) = (st.tts.clone(), st.cfg.lock().unwrap().tts.engine);
         let llm = st.llm.lock().unwrap().clone();
-        tauri::async_runtime::spawn(async move { tts.prepare(engine).await });
+        if mode == Mode::Read {
+            tauri::async_runtime::spawn(async move { tts.prepare(engine).await });
+        }
         tauri::async_runtime::spawn(async move { llm.warmup().await });
     }
 
@@ -467,6 +588,8 @@ async fn show_overlay(app: &AppHandle) -> anyhow::Result<()> {
         jpeg: Arc::new(jpeg),
         image,
         area: MonArea::of(&monitor),
+        monitor: PhysRect { x: pos.x, y: pos.y, w: size.width, h: size.height },
+        mode,
     });
     overlay.set_position(PhysicalPosition::new(pos.x, pos.y))?;
     overlay.set_size(PhysicalSize::new(size.width, size.height))?;
@@ -476,6 +599,7 @@ async fn show_overlay(app: &AppHandle) -> anyhow::Result<()> {
         "shot": id,
         "x": (cursor.x - f64::from(pos.x)) / f64::from(size.width.max(1)),
         "y": (cursor.y - f64::from(pos.y)) / f64::from(size.height.max(1)),
+        "mode": if mode == Mode::Translate { "translate" } else { "read" },
     });
     // La ventana carga la captura y llama a `overlay_ready`; se muestra entonces, ya congelada.
     // Si la imagen no carga a tiempo se muestra igual (transparente, sobre la pantalla en vivo).
@@ -593,6 +717,23 @@ async fn selection_done(app: AppHandle, rect: FracRect) -> Result<(), String> {
     let Some(sel) = sel else { return Ok(()) };
     let Some(img) = capture::crop(&sel.image, rect) else { return Ok(()) };
     eprintln!("selección {}x{}", img.width(), img.height());
+    // Dónde quedó la zona en la pantalla (la tarjeta de la traducción va exactamente ahí).
+    let m = sel.monitor;
+    let phys = PhysRect {
+        x: m.x + (rect.x.clamp(0.0, 1.0) * f64::from(m.w)).round() as i32,
+        y: m.y + (rect.y.clamp(0.0, 1.0) * f64::from(m.h)).round() as i32,
+        w: img.width(),
+        h: img.height(),
+    };
+    if sel.mode == Mode::Translate {
+        if capture::is_blank(&img) {
+            eprintln!("traducción: la zona salió negra (DRM)");
+        }
+        start_translation(&app, img, phys, sel.area);
+        return Ok(());
+    }
+    *app.state::<AppState>().last_capture.lock().unwrap() =
+        Some(Capture { image: img.clone(), rect: phys, area: sel.area });
     // Primero la lectura (que reinicia la isla) y después se muestra la isla.
     if capture::is_blank(&img) {
         // No se manda a Claude: sólo leería «pantalla negra».
@@ -692,6 +833,194 @@ async fn set_system_volume(level: Option<f32>, muted: Option<bool>) -> Result<Sy
     sysvol::set(level, muted).await.map_err(|e| format!("{e:#}"))
 }
 
+// ------------------------------------------------------- traducir en su lugar
+
+/// Ventana de la tarjeta (más la franja de la píldora) dentro del área de trabajo del monitor.
+fn card_window(card: PhysRect, area: MonArea) -> (PhysRect, [i32; 4], &'static str) {
+    let band = (60.0 * area.scale).round() as i32;
+    // La píldora de controles mide ~550 px lógicos.
+    let min_w = (600.0 * area.scale).round() as u32;
+    let w = card.w.max(min_w).min(area.w.max(card.w));
+    let right = area.x + area.w as i32;
+    let x = (card.x - (w as i32 - card.w as i32) / 2).clamp(area.x.min(card.x), (right - w as i32).max(card.x));
+    let bottom = area.y + area.h as i32;
+    let (y, h, pill) = if card.y + card.h as i32 + band <= bottom {
+        (card.y, card.h + band as u32, "below")
+    } else if card.y - band >= area.y {
+        (card.y - band, card.h + band as u32, "above")
+    } else {
+        (card.y, card.h, "inside")
+    };
+    let win = PhysRect { x, y, w, h };
+    (win, [card.x - x, card.y - y, card.w as i32, card.h as i32], pill)
+}
+
+struct TauriTr {
+    app: AppHandle,
+    id: u64,
+}
+
+impl TrUi for TauriTr {
+    fn emit(&self, ev: TrEvent) {
+        let st = self.app.state::<AppState>();
+        let mut tr = st.translation.lock().unwrap();
+        let Some(t) = tr.as_mut().filter(|t| t.id == self.id) else { return };
+        let seq = t.events.len() as u64 + 1;
+        t.events.push((seq, ev.clone()));
+        let _ = self.app.emit_to(t.label.as_str(), "translate:event", (seq, ev));
+    }
+}
+
+/// Abre la tarjeta sobre la zona y empieza a reconocer y traducir.
+fn start_translation(app: &AppHandle, img: RgbaImage, card: PhysRect, area: MonArea) {
+    end_translation(app);
+    let st = app.state::<AppState>();
+    let id = st.next_id.fetch_add(1, Ordering::Relaxed);
+    let label = format!("translate-{id}");
+    let png = match capture::to_png(&img) {
+        Ok(p) => Arc::new(p),
+        Err(e) => {
+            eprintln!("traducción: no se pudo preparar la imagen: {e:#}");
+            return;
+        }
+    };
+    let cfg = st.cfg.lock().unwrap().clone();
+    let (win, card_box, pill) = card_window(card, area);
+    *st.translation.lock().unwrap() = Some(TrSession {
+        id,
+        label: label.clone(),
+        png,
+        hello: TrHello { id, card: card_box, pill, target: cfg.translate.target, events: Vec::new() },
+        events: Vec::new(),
+        area,
+        _job: None,
+    });
+    let built = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("translate.html".into()))
+        .title("Lector · traducción")
+        .visible(false)
+        .transparent(true)
+        .decorations(false)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .build();
+    let window = match built {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("traducción: no se pudo crear la ventana: {e}");
+            st.translation.lock().unwrap().take();
+            return;
+        }
+    };
+    let pos = PhysicalPosition::new(win.x, win.y);
+    let _ = window.set_position(pos);
+    let _ = window.set_size(PhysicalSize::new(win.w, win.h));
+    // Repetido: al pasar a un monitor con otro DPI Windows reajusta la ventana.
+    let _ = window.set_position(pos);
+    let ui: Arc<dyn TrUi> = Arc::new(TauriTr { app: app.clone(), id });
+    let llm = st.llm.lock().unwrap().clone();
+    let job = translate::start(llm, ui, img, cfg.translate.target, cfg.translate.free_memory);
+    if let Some(t) = st.translation.lock().unwrap().as_mut().filter(|t| t.id == id) {
+        t._job = Some(job);
+    }
+    // Si la página no avisa a tiempo, se muestra igual.
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        if let Some(w) = app.get_webview_window(&label) {
+            if !w.is_visible().unwrap_or(true) {
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }
+    });
+}
+
+/// Cierra la tarjeta y cancela su trabajo. Devuelve si había una abierta.
+fn end_translation(app: &AppHandle) -> bool {
+    let old = app.state::<AppState>().translation.lock().unwrap().take();
+    let Some(old) = old else { return false };
+    if let Some(w) = app.get_webview_window(&old.label) {
+        let _ = w.destroy();
+    }
+    true
+}
+
+/// La tarjeta cargó: recibe su geometría y lo que ya pasó, y se muestra.
+#[tauri::command]
+fn translate_hello(app: AppHandle, window: tauri::WebviewWindow) -> Option<TrHello> {
+    let st = app.state::<AppState>();
+    let hello = {
+        let tr = st.translation.lock().unwrap();
+        let t = tr.as_ref().filter(|t| t.label == window.label())?;
+        TrHello { events: t.events.clone(), ..t.hello.clone() }
+    };
+    let _ = window.show();
+    let _ = window.set_always_on_top(true);
+    let _ = window.set_focus();
+    Some(hello)
+}
+
+#[tauri::command]
+fn translate_close(app: AppHandle) {
+    end_translation(&app);
+}
+
+/// Lee la traducción en voz alta con la isla. `async` a propósito: los comandos síncronos corren en
+/// el hilo principal, sin runtime de tokio, y la lectura lanza tareas (antes cerraba la app).
+#[tauri::command]
+async fn translate_read(app: AppHandle, text: String) {
+    let area = app.state::<AppState>().translation.lock().unwrap().as_ref().map(|t| t.area);
+    start_reading(&app, Input::Text(text));
+    show_island(&app, area);
+}
+
+/// Botón de la isla: traduce la zona que se acaba de leer, o pide una nueva.
+#[tauri::command]
+async fn translate_last(app: AppHandle) {
+    let last = app.state::<AppState>().last_capture.lock().unwrap().take();
+    match last {
+        Some(c) => {
+            if let Some(w) = app.get_webview_window("reader") {
+                let _ = w.hide();
+            }
+            stop_reading(&app);
+            start_translation(&app, c.image, c.rect, c.area);
+        }
+        None => begin_selection(app, Mode::Translate),
+    }
+}
+
+#[tauri::command]
+fn translate_models() -> translate::models::Status {
+    translate::models::status()
+}
+
+/// Descarga los modelos desde Ajustes; el avance llega como `models:progress`.
+#[tauri::command]
+async fn translate_models_download(app: AppHandle) -> Result<translate::models::Status, String> {
+    let mut last = 0u64;
+    translate::models::download(|done, total| {
+        if done == total || done.saturating_sub(last) > total / 100 {
+            last = done;
+            let _ = app.emit("models:progress", (done, total));
+        }
+    })
+    .await
+    .map_err(|e| format!("{e:#}"))?;
+    Ok(translate::models::status())
+}
+
+#[tauri::command]
+fn translate_models_remove() -> Result<translate::models::Status, String> {
+    translate::unload();
+    translate::models::remove().map_err(|e| format!("{e:#}"))?;
+    Ok(translate::models::status())
+}
+
 #[tauri::command]
 fn reader_close(app: AppHandle) {
     if let Some(w) = app.get_webview_window("reader") {
@@ -717,11 +1046,21 @@ fn save_config(app: AppHandle, mut cfg: Config) -> Result<(), String> {
     cfg.ui.scale = UiConfig::clamp_scale(cfg.ui.scale);
     let st = app.state::<AppState>();
     let old = st.cfg.lock().unwrap().clone();
+    if cfg.hotkey == cfg.translate.hotkey {
+        return Err("Leer y Traducir necesitan atajos distintos.".to_owned());
+    }
     if cfg.hotkey != old.hotkey {
         let gs = app.global_shortcut();
         gs.register(cfg.hotkey.as_str())
             .map_err(|e| format!("El atajo «{}» no es válido o ya está en uso: {e}", cfg.hotkey))?;
         let _ = gs.unregister(old.hotkey.as_str());
+    }
+    if cfg.translate.hotkey != old.translate.hotkey {
+        let gs = app.global_shortcut();
+        gs.register(cfg.translate.hotkey.as_str()).map_err(|e| {
+            format!("El atajo de traducción «{}» no es válido o ya está en uso: {e}", cfg.translate.hotkey)
+        })?;
+        let _ = gs.unregister(old.translate.hotkey.as_str());
     }
     if cfg.llm.model != old.llm.model {
         let llm = make_client(&cfg);

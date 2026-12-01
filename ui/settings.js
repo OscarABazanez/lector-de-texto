@@ -8,6 +8,7 @@ const Settings = (() => {
 
   const engine = () => document.querySelector('input[name=s-engine]:checked')?.value || 'system';
   const lang = () => document.querySelector('input[name=s-lang]:checked')?.value || 'es';
+  const trTarget = () => document.querySelector('input[name=s-tr_target]:checked')?.value || 'es';
   const check = (name, value) => {
     const radio = document.querySelector(`input[name=${name}][value="${value}"]`);
     if (radio) radio.checked = true;
@@ -70,7 +71,53 @@ const Settings = (() => {
     cfg.ui.default_language = lang();
     cfg.ui.math_parts = $('s-math_parts').checked;
     cfg.ui.scale = parseFloat($('s-scale').value);
+    cfg.translate.hotkey = $('s-tr_hotkey').value;
+    cfg.translate.target = trTarget();
+    cfg.translate.free_memory = $('s-tr_free').checked;
   }
+
+  // ------------------------------------------------ OCR de «Traducir en su lugar»
+
+  const MB = (b) => `${Math.round(b / 1048576)} MB`;
+  let ocr = null;
+
+  function showOcr(st) {
+    ocr = st;
+    const btn = $('s-ocr_btn');
+    if (!st.supported) {
+      $('s-ocr_status').textContent = 'Todavía no está disponible en macOS';
+      btn.hidden = true;
+      return;
+    }
+    btn.hidden = false;
+    btn.disabled = false;
+    $('s-ocr_status').textContent = st.installed
+      ? `PaddleOCR v6 · instalado · ${MB(st.size)}`
+      : `PaddleOCR v6 · ${MB(st.size)} · se descarga la primera vez que traduces`;
+    btn.textContent = st.installed ? 'Quitar' : 'Descargar';
+  }
+
+  $('s-ocr_btn').onclick = async () => {
+    if (!ocr) return;
+    const btn = $('s-ocr_btn');
+    btn.disabled = true;
+    try {
+      if (ocr.installed) {
+        showOcr(await invoke('translate_models_remove'));
+        setMsg($('s-ocr_msg'), 'Modelos borrados. Se descargarán otra vez al traducir.');
+      } else {
+        setMsg($('s-ocr_msg'), 'Descargando…');
+        showOcr(await invoke('translate_models_download'));
+        setMsg($('s-ocr_msg'), 'Listo: el OCR quedó instalado.', true);
+      }
+    } catch (e) {
+      btn.disabled = false;
+      setMsg($('s-ocr_msg'), String(e), false);
+    }
+  };
+  window.__TAURI__.event.listen('models:progress', ({ payload: [done, total] }) => {
+    setMsg($('s-ocr_msg'), `Descargando el OCR · ${MB(done)} de ${MB(total)}`);
+  });
 
   /** Elige `v` en el menú; un valor editado a mano en config.toml se agrega a la lista. */
   function selectValue(sel, v, label) {
@@ -81,7 +128,7 @@ const Settings = (() => {
 
   /** Lee la configuración cada vez que se abren: la isla pudo cambiar la velocidad o el tamaño. */
   async function load() {
-    for (const id of ['s-msg', 's-llm_msg', 's-voice_msg']) setMsg($(id), '');
+    for (const id of ['s-msg', 's-llm_msg', 's-voice_msg', 's-ocr_msg']) setMsg($(id), '');
     $('s-api_key').value = '';
     $('p-scroller').scrollTop = 0;
     try {
@@ -95,6 +142,10 @@ const Settings = (() => {
       check('s-lang', cfg.ui.default_language);
       $('s-math_parts').checked = cfg.ui.math_parts;
       selectValue($('s-scale'), cfg.ui.scale, `${Math.round(cfg.ui.scale * 100)} %`);
+      $('s-tr_hotkey').value = cfg.translate.hotkey;
+      check('s-tr_target', cfg.translate.target);
+      $('s-tr_free').checked = cfg.translate.free_memory;
+      showOcr(await invoke('translate_models'));
       showKeyStatus(await invoke('api_key_status'));
       await showVoices();
     } catch (e) {
@@ -103,37 +154,39 @@ const Settings = (() => {
   }
 
   // Captura del atajo: clic en el campo y pulsar la combinación (Esc o Tab cancelan).
-  const hotkey = $('s-hotkey');
   const WAITING = 'Pulsa el atajo…';
-  let before = '';
-  hotkey.addEventListener('focus', () => {
-    before = hotkey.value;
-    hotkey.classList.add('capturing');
-    hotkey.value = WAITING;
-  });
-  hotkey.addEventListener('blur', () => {
-    hotkey.classList.remove('capturing');
-    if (hotkey.value === WAITING) hotkey.value = before;
-  });
-  hotkey.addEventListener('keydown', (e) => {
-    e.stopPropagation();
-    if (e.key === 'Tab') return hotkey.blur();
-    e.preventDefault();
-    if (e.key === 'Escape') return hotkey.blur();
-    if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return;
-    const parts = [];
-    if (e.ctrlKey) parts.push('Ctrl');
-    if (e.altKey) parts.push('Alt');
-    if (e.shiftKey) parts.push('Shift');
-    if (e.metaKey) parts.push('Super');
-    let key = e.code;
-    if (key.startsWith('Key')) key = key.slice(3);
-    else if (key.startsWith('Digit')) key = key.slice(5);
-    if (!parts.length) return setMsg($('s-msg'), 'El atajo necesita Ctrl, Alt, Shift o Win.', false);
-    hotkey.value = [...parts, key].join('+');
-    setMsg($('s-msg'), '');
-    hotkey.blur();
-  });
+  for (const hotkey of [$('s-hotkey'), $('s-tr_hotkey')]) captureHotkey(hotkey);
+  function captureHotkey(hotkey) {
+    let before = '';
+    hotkey.addEventListener('focus', () => {
+      before = hotkey.value;
+      hotkey.classList.add('capturing');
+      hotkey.value = WAITING;
+    });
+    hotkey.addEventListener('blur', () => {
+      hotkey.classList.remove('capturing');
+      if (hotkey.value === WAITING) hotkey.value = before;
+    });
+    hotkey.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Tab') return hotkey.blur();
+      e.preventDefault();
+      if (e.key === 'Escape') return hotkey.blur();
+      if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return;
+      const parts = [];
+      if (e.ctrlKey) parts.push('Ctrl');
+      if (e.altKey) parts.push('Alt');
+      if (e.shiftKey) parts.push('Shift');
+      if (e.metaKey) parts.push('Super');
+      let key = e.code;
+      if (key.startsWith('Key')) key = key.slice(3);
+      else if (key.startsWith('Digit')) key = key.slice(5);
+      if (!parts.length) return setMsg($('s-msg'), 'El atajo necesita Ctrl, Alt, Shift o Win.', false);
+      hotkey.value = [...parts, key].join('+');
+      setMsg($('s-msg'), '');
+      hotkey.blur();
+    });
+  }
 
   for (const radio of document.querySelectorAll('input[name=s-engine]')) {
     radio.addEventListener('change', () => {

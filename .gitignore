@@ -12,3 +12,6 @@ config.toml
 Thumbs.db
 .vscode/
 .idea/
+
+# Runtime de C++ que build.rs copia de Visual Studio para el instalador.
+/src-tauri/runtime/

@@ -6,6 +6,8 @@ Lector de pantalla para Windows y macOS.
 2. Claude Haiku 5.5 (API de Anthropic) transcribe el texto y las fórmulas.
 3. La app lo lee en voz alta. Arriba al centro de la pantalla aparece una isla negra, al estilo de la isla dinámica de Apple, que se abre en un panel con el texto y resalta la palabra o la parte de la fórmula que está diciendo. Se puede plegar para seguir trabajando mientras lee.
 
+Con **Ctrl+Alt+T** la zona se **traduce en su lugar**, como Google Traductor con imágenes: la traducción queda encima del texto original, en la misma posición e inclinación, sobre el color del fondo (ver [Traducir en su lugar](#traducir-en-su-lugar)).
+
 Las fórmulas se leen como lo haría un profesor: *"ese sub theta de v sub uno coma v sub dos es igual a v sub uno transpuesta por v sub dos entre la norma dos de v sub uno…"*.
 
 ## Cómo funciona
@@ -31,7 +33,8 @@ Atajo → captura del monitor (xcap) → overlay de selección → recorte PNG
 - Windows 10/11 con WebView2 (ya viene en Windows 11), o macOS 11 o posterior.
 - Rust (toolchain MSVC) y Visual Studio Build Tools con C++.
 - Una API key de Anthropic (console.anthropic.com). Se guarda desde **Ajustes** en el Administrador de credenciales de Windows, nunca en `config.toml`. También se acepta la variable de entorno `ANTHROPIC_API_KEY`.
-- Las capturas se envían a Anthropic para transcribirlas.
+- Las capturas se envían a Anthropic para transcribirlas. Al **traducir en su lugar** no: el texto se reconoce en el equipo y a Anthropic sólo va el texto.
+- Para traducir en su lugar, la primera vez se descargan los modelos de OCR (31 MB) de ModelScope (`modelscope.cn`, el repositorio de RapidOCR); van con el hash fijo y se guardan en `%LOCALAPPDATA%\lector\models`.
 
 ## Compilar y ejecutar
 
@@ -48,7 +51,7 @@ cargo clean                     # borra src-tauri\target (la caché de compilaci
 
 Para probar la isla sin seleccionar con el mouse, la compilación de desarrollo lee una imagen al arrancar: `$env:LECTOR_DEMO="..\tests\fixtures\coseno.png"; cargo run`.
 
-Las compilaciones se guardan en `src-tauri\target`, que crece con cada cambio: pasa de varios GB, y antes de ajustar `[profile.dev]` llegó a 21 GB. No forma parte de la app instalada, que ocupa unos 12 MB. Se puede borrar con `cargo clean` cuando se deje de programar; la siguiente compilación lo regenera.
+Las compilaciones se guardan en `src-tauri\target`, que crece con cada cambio: pasa de varios GB, y antes de ajustar `[profile.dev]` llegó a 21 GB. No forma parte de la app instalada: `lector.exe` ocupa unos 35 MB desde la 0.8.0 (lleva ONNX Runtime dentro), más 31 MB de modelos de OCR si se usa Traducir en su lugar. Se puede borrar con `cargo clean` cuando se deje de programar; la siguiente compilación lo regenera.
 
 ## Instaladores
 
@@ -77,6 +80,9 @@ La configuración vive en `%APPDATA%\lector\config.toml` y también se edita des
 | `tts.edge_es` / `edge_en` | `es-MX-DaliaNeural` / `en-US-AriaNeural` |
 | `ui.default_language` | `es` |
 | `ui.scale` | `1.0`: tamaño de la isla (0.85, 1, 1.15, 1.3 o 1.5; se acepta de 0.5 a 2) |
+| `translate.hotkey` | `Ctrl+Alt+T`: traducir una zona en su lugar |
+| `translate.target` | `es` (o `en`): idioma al que se traduce |
+| `translate.free_memory` | `true`: el OCR sale de la memoria tras un minuto sin usarlo |
 
 ## Uso del lector
 
@@ -106,6 +112,31 @@ La isla aparece arriba al centro del monitor donde seleccionaste, siempre encima
 
 La letra es Inter (licencia SIL OFL, `ui/vendor/inter/OFL.txt`), parecida a la de Apple, que no se puede incluir fuera de sus sistemas.
 
+## Traducir en su lugar
+
+1. Pulsa **Ctrl+Alt+T** (o «Traducir zona en su lugar» en la bandeja, o el botón de traducir en la isla) y arrastra sobre el texto. El aviso de arriba dice «Traducir en su lugar».
+2. Sobre la zona aparece una **tarjeta** del mismo tamaño, siempre encima: mientras reconoce el texto la recorre un brillo; luego marca en azul las líneas encontradas y las va reemplazando por la traducción, párrafo por párrafo.
+3. Debajo (o arriba, si no cabe) está la **píldora**: **Traducción / Original** (o la tecla **O**), el idioma de destino, 🔊 **leer** la traducción con la isla, ⧉ **copiar** y ✕. **Mantén pulsada** la tarjeta para ver el original. **Esc** la cierra.
+4. Si al leer con Ctrl+Alt+L el texto resulta estar en japonés o chino (no hay voz para esos idiomas), la isla ofrece **Traducir en su lugar** con la misma zona.
+
+Cómo funciona:
+
+```
+Zona → OCR local: PaddleOCR PP-OCRv6 small en ONNX Runtime (detector DB → líneas giradas → reconocedor CTC)
+  → párrafos: líneas con el mismo ángulo, alto y renglón seguido; fondo (en cada extremo) y tinta de cada línea
+  → Claude Haiku 5.5, sólo texto y en streaming: una línea «n|traducción» por párrafo
+  → la tarjeta pinta un parche del color del fondo sobre cada línea y reparte la traducción en sus
+     líneas con la letra más grande que quepa, girada como el original
+```
+
+- Un solo modelo reconoce japonés, chino, inglés, español y ~40 idiomas latinos. El texto vertical (tategaki) todavía no.
+- Medido con capturas de 0.9–2 MP: OCR en 0.7–1.1 s (compilación de desarrollo) y la primera traducción a los ~0.8 s; memoria del OCR cargado ≈ +70 MB y pico ≈ +170 MB. Tras un minuto sin traducir el OCR sale de la memoria.
+- En Ajustes → «Traducir en su lugar»: atajo, idioma de destino, descargar o quitar el OCR y liberar memoria.
+- Prueba sin interfaz: `cargo run --example translate -- [--traducir] [--cajas <carpeta>] imagen.png` (tiempos, memoria pico y, con `--cajas`, las líneas dibujadas). En desarrollo, `LECTOR_DEMO_TR=<imagen>` abre la tarjeta al arrancar.
+- ONNX Runtime va enlazado dentro de `lector.exe`; DirectML se carga en diferido (nunca, porque sólo se usa la CPU) y el instalador lleva junto al exe el runtime de C++ (`msvcp140*.dll`, `vcruntime140*.dll`), que `build.rs` toma de las Build Tools de Visual Studio.
+- En macOS todavía no está disponible (no hay OCR local para Mac).
+- Modelos: PaddleOCR (Apache-2.0), convertidos a ONNX por RapidOCR (Apache-2.0).
+
 ## Estructura
 
 | Ruta | Contenido |
@@ -118,6 +149,9 @@ La letra es Inter (licencia SIL OFL, `ui/vendor/inter/OFL.txt`), parecida a la d
 | `src-tauri/src/tts/` | Motores `winrt` (Windows), `say` (macOS) y `edge` |
 | `src-tauri/src/player.rs` | Audio y tiempos de resaltado |
 | `src-tauri/src/capture.rs`, `ocr.rs` | Captura de pantalla y OCR de respaldo |
+| `src-tauri/src/translate/` | Traducir en su lugar: OCR PaddleOCR (`paddle.rs`), geometría del detector (`geom.rs`), párrafos y colores (`layout.rs`), descarga de modelos (`models.rs`) |
+| `src-tauri/src/llm/translate.rs` | Petición de traducción a Claude y lectura de las líneas `n|texto` |
+| `ui/translate.html`, `translate.js` | La tarjeta que dibuja la traducción sobre la zona |
 | `ui/` | HTML, CSS y JS sin bundler y KaTeX: `overlay.html` (selección) y `reader.html` (la isla; `settings.js` es su vista de ajustes) |
 
 ## macOS
