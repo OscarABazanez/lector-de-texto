@@ -10,6 +10,10 @@ Con **Ctrl+Alt+T** la zona se **traduce en su lugar**, como Google Traductor con
 
 Las fórmulas se leen como lo haría un profesor: *"ese sub theta de v sub uno coma v sub dos es igual a v sub uno transpuesta por v sub dos entre la norma dos de v sub uno…"*.
 
+## Descargar
+
+El instalador de Windows de cada versión está en [**Releases**](https://github.com/OscarABazanez/lector-de-texto/releases/latest), con sus novedades y su huella SHA-256. Se instala encima de la versión anterior sin perder los ajustes ni la API key.
+
 ## Cómo funciona
 
 ```
@@ -60,6 +64,8 @@ Las compilaciones se guardan en `src-tauri\target`, que crece con cada cambio: p
 | Windows | `powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1` | `src-tauri\target\release\bundle\nsis\Lector_<versión>_x64-setup.exe` |
 | macOS (en una Mac) | `bash scripts/build-macos.sh` | `src-tauri/target/universal-apple-darwin/release/bundle/dmg/Lector_<versión>_universal.dmg` |
 | Los dos, sin Mac | Subir el código a GitHub y lanzar **Actions → Instaladores** (`.github/workflows/instaladores.yml`) | Los dos archivos como *artifacts* |
+
+Para publicar una versión: subir la versión en `src-tauri/Cargo.toml` y `tauri.conf.json`, generar el instalador, crear la etiqueta `v<versión>` en ese commit y un Release con el `.exe` adjunto (`gh release create v<versión> <instalador> --verify-tag`). Las versiones no se guardan como carpetas: el código de cada una queda en su etiqueta.
 
 El instalador de macOS sólo se puede generar en macOS, porque Apple no permite compilar sus apps desde Windows. Los instaladores no van firmados:
 - en Windows, SmartScreen pide «Más información → Ejecutar de todas formas»;

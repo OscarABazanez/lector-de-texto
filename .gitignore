@@ -15,3 +15,6 @@ Thumbs.db
 
 # Runtime de C++ que build.rs copia de Visual Studio para el instalador.
 /src-tauri/runtime/
+
+# Notas locales del proyecto (contexto de las conversaciones); no se publican.
+/CONTEXTO.md
