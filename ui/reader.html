@@ -9,64 +9,273 @@
 <script src="vendor/katex/katex.min.js"></script>
 </head>
 <body>
-<header>
-  <span id="dot" class="dot"></span>
-  <span id="status">Listo</span>
-  <span id="detail" class="detail"></span>
-  <span id="badge" class="badge" hidden></span>
-</header>
+<!--
+  La ventana es transparente y del tamaño de la isla (más un margen para la sombra).
+  La isla es una píldora negra arriba de la pantalla que se abre en un panel con el texto.
+-->
+<div id="island" class="hidden" data-status="done">
 
-<div id="notice" class="notice" hidden></div>
+  <!-- Píldora: transcribiendo, plegada mientras lee, o terminado. -->
+  <div id="pill" class="pill">
+    <span class="ind" aria-hidden="true">
+      <span class="wave"><i></i><i></i><i></i><i></i><i></i></span>
+      <svg class="spin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path d="M21 12a9 9 0 0 0-9-9"></path></svg>
+      <svg class="check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"></path></svg>
+      <span class="dot"></span>
+    </span>
+    <span id="pill-text" class="pill-text">Leyendo la imagen…</span>
+    <span class="pill-btns">
+      <button id="pill-play" class="round" title="Pausa / continuar (Espacio)" aria-label="Pausa o continuar">
+        <svg class="i-pause" viewBox="0 0 24 24"><rect x="5" y="4" width="5" height="16" rx="1.5"></rect><rect x="14" y="4" width="5" height="16" rx="1.5"></rect></svg>
+        <svg class="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5-12-7.5Z"></path></svg>
+      </button>
+      <button id="pill-open" class="round" title="Abrir el texto" aria-label="Abrir la isla con el texto">
+        <svg class="stroke" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"></path></svg>
+      </button>
+    </span>
+  </div>
 
-<main id="content">
-  <p class="placeholder">Pulsa el atajo (Ctrl+Alt+L por defecto) y selecciona una zona de la pantalla.</p>
-</main>
+  <!-- Panel abierto con el texto. -->
+  <div id="panel" class="panel">
+    <header>
+      <span class="ind" aria-hidden="true">
+        <span class="wave"><i></i><i></i><i></i><i></i><i></i></span>
+        <svg class="spin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path d="M21 12a9 9 0 0 0-9-9"></path></svg>
+        <svg class="check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"></path></svg>
+        <span class="dot"></span>
+      </span>
+      <div class="titles">
+        <div id="sub" class="sub"></div>
+        <div id="title" class="title">Listo</div>
+      </div>
+      <select id="rate" title="Velocidad" aria-label="Velocidad">
+        <option value="0.75">0.75×</option>
+        <option value="0.8">0.8×</option>
+        <option value="0.85">0.85×</option>
+        <option value="0.9">0.9×</option>
+        <option value="0.95">0.95×</option>
+        <option value="1" selected>1×</option>
+        <option value="1.25">1.25×</option>
+        <option value="1.5">1.5×</option>
+        <option value="1.75">1.75×</option>
+        <option value="2">2×</option>
+      </select>
+      <button id="translate-open" class="round" title="Traducir en su lugar (Ctrl+Alt+T)" aria-label="Traducir en su lugar">
+        <svg class="stroke" viewBox="0 0 24 24"><path d="m5 8 6 6"></path><path d="m4 14 6-6 2-3"></path><path d="M2 5h12"></path><path d="M7 2h1"></path><path d="m22 22-5-10-5 10"></path><path d="M14 18h6"></path></svg>
+      </button>
+      <button id="vol" class="round" data-level="2" title="Volumen del sistema (↑ / ↓, M silencia)" aria-label="Control de volumen" aria-expanded="false">
+        <svg class="stroke" viewBox="0 0 24 24"><path class="spk" d="M11 5 6 9H3v6h3l5 4V5Z"></path><path class="w1" d="M15.5 9.5a3.5 3.5 0 0 1 0 5"></path><path class="w2" d="M18.5 6.5a7.5 7.5 0 0 1 0 11"></path><path class="mute" d="m16 9.5 5 5m0-5-5 5"></path></svg>
+      </button>
+      <button id="size" class="round aa" title="Tamaño de la isla (Ctrl + / Ctrl −)" aria-label="Tamaño de la isla" aria-expanded="false">Aa</button>
+      <button id="prefs-open" class="round" title="Ajustes" aria-label="Ajustes">
+        <svg class="stroke" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+      </button>
+      <button id="fold" class="round" title="Plegar: sigue leyendo en la isla" aria-label="Plegar la isla">
+        <svg class="stroke" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"></path></svg>
+      </button>
+      <button id="close" class="round" title="Cerrar (Esc)" aria-label="Cerrar">
+        <svg class="stroke" viewBox="0 0 24 24"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+      </button>
+    </header>
 
-<div id="caption" hidden></div>
+    <!-- Tamaño de toda la isla: como «Tamaño del texto» del iPhone. -->
+    <div id="sizer" class="sizer" hidden>
+      <button id="size-down" class="a small" title="Más pequeño (Ctrl −)" aria-label="Más pequeño">A</button>
+      <div id="steps" class="steps"></div>
+      <button id="size-up" class="a big" title="Más grande (Ctrl +)" aria-label="Más grande">A</button>
+      <span id="size-name" class="size-name"></span>
+    </div>
 
-<footer>
-  <button id="prev" title="Oración anterior (Ctrl+←)" aria-label="Oración anterior">
-    <svg viewBox="0 0 24 24"><path d="M19 20 9 12l10-8v16Z"/><path d="M5 19V5"/></svg>
-  </button>
-  <button id="back2" class="words" title="Retroceder 2 palabras (←)" aria-label="Retroceder 2 palabras">
-    <svg viewBox="0 0 24 24"><path d="M11 19 4 12l7-7"/><path d="M19 19l-7-7 7-7"/></svg><span>2</span>
-  </button>
-  <button id="play" class="primary" title="Pausa / continuar (Espacio)" aria-label="Pausa o continuar">
-    <svg id="icon-pause" viewBox="0 0 24 24" style="display: none"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
-    <svg id="icon-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5-12-7.5Z"/></svg>
-  </button>
-  <button id="fwd2" class="words" title="Adelantar 2 palabras (→)" aria-label="Adelantar 2 palabras">
-    <span>2</span><svg viewBox="0 0 24 24"><path d="m13 5 7 7-7 7"/><path d="m5 5 7 7-7 7"/></svg>
-  </button>
-  <button id="next" title="Oración siguiente (Ctrl+→)" aria-label="Oración siguiente">
-    <svg viewBox="0 0 24 24"><path d="m5 4 10 8-10 8V4Z"/><path d="M19 5v14"/></svg>
-  </button>
-  <button id="repeat" title="Repetir oración (R)" aria-label="Repetir oración">
-    <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
-  </button>
-  <button id="stop" title="Detener" aria-label="Detener">
-    <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
-  </button>
-  <select id="rate" title="Velocidad" aria-label="Velocidad">
-    <option value="0.75">0.75×</option>
-    <option value="0.8">0.8×</option>
-    <option value="0.85">0.85×</option>
-    <option value="0.9">0.9×</option>
-    <option value="0.95">0.95×</option>
-    <option value="1" selected>1×</option>
-    <option value="1.25">1.25×</option>
-    <option value="1.5">1.5×</option>
-    <option value="1.75">1.75×</option>
-    <option value="2">2×</option>
-  </select>
-  <span class="spacer"></span>
-  <button id="copy" title="Copiar texto con LaTeX" aria-label="Copiar texto">
-    <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-  </button>
-  <button id="pin" title="Mantener encima de otras ventanas" aria-label="Mantener encima">
-    <svg viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
-  </button>
-</footer>
+    <!-- Volumen del sistema: el mismo de la barra de tareas y de las teclas de volumen. -->
+    <div id="volumer" class="sizer" hidden>
+      <button id="vol-down" class="a" title="Bajar volumen (↓)" aria-label="Bajar volumen">
+        <svg class="stroke" viewBox="0 0 24 24"><path class="spk" d="M11 5 6 9H3v6h3l5 4V5Z"></path></svg>
+      </button>
+      <input id="volume" type="range" min="0" max="100" step="1" value="100" aria-label="Volumen">
+      <button id="vol-up" class="a" title="Subir volumen (↑)" aria-label="Subir volumen">
+        <svg class="stroke" viewBox="0 0 24 24"><path class="spk" d="M11 5 6 9H3v6h3l5 4V5Z"></path><path d="M15.5 9.5a3.5 3.5 0 0 1 0 5"></path><path d="M18.5 6.5a7.5 7.5 0 0 1 0 11"></path></svg>
+      </button>
+      <span id="vol-name" class="size-name"></span>
+    </div>
+
+    <div id="notice" class="notice" hidden></div>
+    <!-- Texto en japonés o chino: no hay voz para leerlo, pero se puede traducir en su lugar. -->
+    <div id="tr-offer" class="notice offer" hidden>
+      <span id="tr-offer-text">El texto está en japonés y Lector no tiene voz para ese idioma.</span>
+      <button class="pbtn primary" id="tr-offer-btn">Traducir en su lugar</button>
+    </div>
+
+    <!-- `scroller` se desplaza; `content` tiene la altura del texto (con ella se ajusta el panel). -->
+    <main id="scroller">
+      <div id="content">
+        <p class="placeholder">Pulsa el atajo (Ctrl+Alt+L por defecto) y selecciona una zona de la pantalla.</p>
+      </div>
+    </main>
+
+    <footer>
+      <button id="back2" class="words" title="Retroceder 2 palabras (←)" aria-label="Retroceder 2 palabras">
+        <svg class="stroke" viewBox="0 0 24 24"><path d="M11 19 4 12l7-7"></path><path d="M19 19l-7-7 7-7"></path></svg><span>2</span>
+      </button>
+      <button id="prev" title="Oración anterior (Ctrl+←)" aria-label="Oración anterior">
+        <svg viewBox="0 0 24 24"><path d="M19 20 9 12l10-8v16Z"></path><path class="bar" d="M5 19V5"></path></svg>
+      </button>
+      <button id="play" class="primary" title="Pausa / continuar (Espacio)" aria-label="Pausa o continuar">
+        <svg class="i-pause" viewBox="0 0 24 24"><rect x="5" y="4" width="5" height="16" rx="1.5"></rect><rect x="14" y="4" width="5" height="16" rx="1.5"></rect></svg>
+        <svg class="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5-12-7.5Z"></path></svg>
+      </button>
+      <button id="next" title="Oración siguiente (Ctrl+→)" aria-label="Oración siguiente">
+        <svg viewBox="0 0 24 24"><path d="m5 4 10 8-10 8V4Z"></path><path class="bar" d="M19 5v14"></path></svg>
+      </button>
+      <button id="fwd2" class="words" title="Adelantar 2 palabras (→)" aria-label="Adelantar 2 palabras">
+        <span>2</span><svg class="stroke" viewBox="0 0 24 24"><path d="m13 5 7 7-7 7"></path><path d="m5 5 7 7-7 7"></path></svg>
+      </button>
+      <span class="sep"></span>
+      <button id="repeat" title="Repetir oración (R)" aria-label="Repetir oración">
+        <svg class="stroke" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path></svg>
+      </button>
+      <button id="stop" title="Detener" aria-label="Detener">
+        <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"></rect></svg>
+      </button>
+      <button id="copy" title="Copiar texto con LaTeX" aria-label="Copiar texto">
+        <svg class="stroke" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+      </button>
+    </footer>
+  </div>
+  <!-- Ajustes: otra vista de la isla, como los de un iPhone en modo oscuro. -->
+  <div id="prefs" class="prefs" role="dialog" aria-label="Ajustes">
+    <header>
+      <span class="ind gear" aria-hidden="true"><svg class="stroke" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path><circle cx="12" cy="12" r="3"></circle></svg></span>
+      <div class="titles">
+        <div id="p-sub" class="sub">Lector</div>
+        <div class="title">Ajustes</div>
+      </div>
+      <button id="p-close" class="round" title="Cerrar sin guardar (Esc)" aria-label="Cerrar ajustes">
+        <svg class="stroke" viewBox="0 0 24 24"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+      </button>
+    </header>
+
+    <div id="p-scroller" class="prefs-body">
+      <div id="p-content">
+        <h3>Atajo</h3>
+        <div class="group">
+          <div class="item">
+            <span class="label">Leer una zona de la pantalla<small>Haz clic en el atajo y pulsa la combinación nueva</small></span>
+            <input type="text" id="s-hotkey" class="hotkey" readonly aria-label="Atajo de teclado">
+          </div>
+        </div>
+
+        <h3>Traducir en su lugar</h3>
+        <div class="group">
+          <div class="item">
+            <span class="label">Atajo<small>Selecciona una zona y la traducción queda encima, en el mismo sitio</small></span>
+            <input type="text" id="s-tr_hotkey" class="hotkey" readonly aria-label="Atajo para traducir">
+          </div>
+          <div class="item">
+            <span class="label">Traducir al</span>
+            <div class="seg" role="radiogroup"><label><input type="radio" name="s-tr_target" value="es"><span>Español</span></label><label><input type="radio" name="s-tr_target" value="en"><span>Inglés</span></label></div>
+          </div>
+          <div class="item">
+            <span class="label">Reconocimiento de texto, en tu equipo<small id="s-ocr_status">PaddleOCR · japonés, chino, inglés, español y 40 idiomas más</small></span>
+            <button class="pbtn" id="s-ocr_btn">Descargar</button>
+          </div>
+          <label class="item">
+            <span class="label">Liberar memoria al terminar<small>Saca el OCR de la RAM tras un minuto sin usarlo</small></span>
+            <input type="checkbox" class="switch" id="s-tr_free">
+          </label>
+        </div>
+        <p class="foot" id="s-ocr_msg"></p>
+        <p class="foot">Las letras se reconocen en tu equipo; a Claude sólo se envía el texto, no la imagen.</p>
+        <h3>Claude</h3>
+        <div class="group">
+          <div class="item">
+            <span class="label">API key</span>
+            <input type="password" id="s-api_key" class="grow" spellcheck="false" autocomplete="off" placeholder="sk-ant-…" aria-label="API key de Anthropic">
+            <button class="pbtn" id="s-save_key">Guardar key</button>
+          </div>
+          <div class="item">
+            <span class="label">Modelo</span>
+            <input type="text" id="s-model" class="grow" spellcheck="false" aria-label="Modelo">
+            <button class="pbtn" id="s-test_llm">Probar</button>
+          </div>
+          <label class="item">
+            <span class="label">Razonamiento adaptativo<small>El modelo decide cuánto pensar; apagado responde más rápido</small></span>
+            <input type="checkbox" class="switch" id="s-adaptive">
+          </label>
+          <label class="item">
+            <span class="label">Modo preciso<small>Razona más al transcribir: más exacto, más lento</small></span>
+            <input type="checkbox" class="switch" id="s-precise">
+          </label>
+        </div>
+        <p class="foot" id="s-key_msg"></p>
+        <p class="foot" id="s-llm_msg"></p>
+        <p class="foot">Las capturas se envían a Anthropic para transcribirlas. Sin internet se usa el OCR de Windows (sin fórmulas).</p>
+
+        <h3>Voz</h3>
+        <div class="group">
+          <div class="item">
+            <span class="label">Voces</span>
+            <div class="seg" role="radiogroup"><label><input type="radio" name="s-engine" value="system"><span>Del sistema</span></label><label><input type="radio" name="s-engine" value="edge"><span>Edge (online)</span></label></div>
+          </div>
+          <div class="item">
+            <span class="label">Español</span>
+            <select id="s-voice_es" class="grow" aria-label="Voz en español"></select>
+            <button class="pbtn" id="s-test_es" aria-label="Probar la voz en español">Probar</button>
+          </div>
+          <div class="item">
+            <span class="label">Inglés</span>
+            <select id="s-voice_en" class="grow" aria-label="Voz en inglés"></select>
+            <button class="pbtn" id="s-test_en" aria-label="Probar la voz en inglés">Probar</button>
+          </div>
+          <div class="item">
+            <span class="label">Velocidad</span>
+            <select id="s-rate" aria-label="Velocidad de la voz">
+              <option value="0.75">0.75×</option>
+              <option value="0.8">0.8×</option>
+              <option value="0.85">0.85×</option>
+              <option value="0.9">0.9×</option>
+              <option value="0.95">0.95×</option>
+              <option value="1">1× (normal)</option>
+              <option value="1.25">1.25×</option>
+              <option value="1.5">1.5×</option>
+              <option value="1.75">1.75×</option>
+              <option value="2">2×</option>
+            </select>
+          </div>
+        </div>
+        <p class="foot" id="s-voice_msg"></p>
+
+        <h3>Lectura</h3>
+        <div class="group">
+          <div class="item">
+            <span class="label">Idioma si no se puede detectar</span>
+            <div class="seg" role="radiogroup"><label><input type="radio" name="s-lang" value="es"><span>Español</span></label><label><input type="radio" name="s-lang" value="en"><span>Inglés</span></label></div>
+          </div>
+          <label class="item">
+            <span class="label">Resaltar cada parte de las fórmulas<small>Las fórmulas largas tardan ~1 s más en empezar</small></span>
+            <input type="checkbox" class="switch" id="s-math_parts">
+          </label>
+          <div class="item">
+            <span class="label">Tamaño de la isla<small>También con Aa o Ctrl + / Ctrl −</small></span>
+            <select id="s-scale" aria-label="Tamaño de la isla">
+              <option value="0.85">Pequeño (85 %)</option>
+              <option value="1">Normal (100 %)</option>
+              <option value="1.15">Grande (115 %)</option>
+              <option value="1.3">Muy grande (130 %)</option>
+              <option value="1.5">Máximo (150 %)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="prefs-foot">
+      <span id="s-msg" class="pmsg" role="status"></span>
+      <button class="pbtn" id="s-cancel">Cancelar</button>
+      <button class="pbtn primary" id="s-save">Guardar</button>
+    </div>
+  </div>
+</div>
 <script src="reader.js"></script>
+<script src="settings.js"></script>
 </body>
 </html>

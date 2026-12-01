@@ -24,6 +24,24 @@ pub struct Config {
     pub llm: LlmConfig,
     pub tts: TtsConfig,
     pub ui: UiConfig,
+    pub translate: TranslateConfig,
+}
+
+/// Traducir en su lugar (Ctrl+Alt+T): OCR local y traducción con Claude.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TranslateConfig {
+    pub hotkey: String,
+    /// Idioma al que se traduce.
+    pub target: Lang,
+    /// Sacar el OCR de la memoria tras un minuto sin usarlo.
+    pub free_memory: bool,
+}
+
+impl Default for TranslateConfig {
+    fn default() -> Self {
+        Self { hotkey: "Ctrl+Alt+T".into(), target: Lang::Es, free_memory: true }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -56,9 +74,11 @@ pub struct TtsConfig {
 #[serde(default)]
 pub struct UiConfig {
     pub default_language: Lang,
-    pub always_on_top: bool,
     /// Resaltar el fragmento de la fórmula que se está leyendo (las largas tardan ~1 s más).
     pub math_parts: bool,
+    /// Tamaño de toda la isla (letra, fórmulas y botones): 1.0 es el normal. Los niveles que
+    /// ofrece la interfaz van de 0.85 a 1.5.
+    pub scale: f64,
 }
 
 impl Default for Config {
@@ -68,6 +88,7 @@ impl Default for Config {
             llm: LlmConfig::default(),
             tts: TtsConfig::default(),
             ui: UiConfig::default(),
+            translate: TranslateConfig::default(),
         }
     }
 }
@@ -100,8 +121,22 @@ impl Default for UiConfig {
     fn default() -> Self {
         Self {
             default_language: Lang::Es,
-            always_on_top: true,
             math_parts: true,
+            scale: 1.0,
+        }
+    }
+}
+
+impl UiConfig {
+    pub const MIN_SCALE: f64 = 0.5;
+    pub const MAX_SCALE: f64 = 2.0;
+
+    /// Escala dentro de los límites (un valor editado a mano no rompe la isla).
+    pub fn clamp_scale(scale: f64) -> f64 {
+        if scale.is_finite() {
+            scale.clamp(Self::MIN_SCALE, Self::MAX_SCALE)
+        } else {
+            1.0
         }
     }
 }
@@ -192,5 +227,29 @@ mod tests {
         assert_eq!(cfg.tts.engine, Engine::System);
         assert_eq!(cfg.tts.system_es, "Microsoft Raul");
         assert!(toml::to_string(&cfg).unwrap().contains("engine = \"system\""));
+    }
+
+    #[test]
+    fn traduccion_en_configuraciones_anteriores() {
+        let cfg: Config = toml::from_str("hotkey = \"Ctrl+Alt+L\"\n").unwrap();
+        assert_eq!(cfg.translate.hotkey, "Ctrl+Alt+T");
+        assert_eq!(cfg.translate.target, Lang::Es);
+        assert!(cfg.translate.free_memory);
+        let cfg: Config = toml::from_str("[translate]\ntarget = \"en\"\n").unwrap();
+        assert_eq!(cfg.translate.target, Lang::En);
+        assert_eq!(cfg.translate.hotkey, "Ctrl+Alt+T");
+    }
+
+    #[test]
+    fn tamano_de_la_isla() {
+        // Las configuraciones anteriores a la 0.4.0 no lo tienen: tamaño normal.
+        let cfg: Config = toml::from_str("[ui]\nmath_parts = false\n").unwrap();
+        assert_eq!(cfg.ui.scale, 1.0);
+        assert!(!cfg.ui.math_parts);
+        let cfg: Config = toml::from_str("[ui]\nscale = 1.3\n").unwrap();
+        assert_eq!(cfg.ui.scale, 1.3);
+        assert_eq!(UiConfig::clamp_scale(9.0), 2.0);
+        assert_eq!(UiConfig::clamp_scale(0.1), 0.5);
+        assert_eq!(UiConfig::clamp_scale(f64::NAN), 1.0);
     }
 }

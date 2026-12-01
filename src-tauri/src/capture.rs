@@ -64,6 +64,18 @@ pub fn crop(img: &RgbaImage, r: FracRect) -> Option<RgbaImage> {
     Some(imageops::crop_imm(img, x0, y0, x1 - x0, y1 - y0).to_image())
 }
 
+/// PNG sin pérdidas de la selección, para mostrarla debajo de la traducción.
+pub fn to_png(img: &RgbaImage) -> Result<Vec<u8>> {
+    let mut png = Vec::with_capacity(img.as_raw().len() / 4);
+    PngEncoder::new_with_quality(&mut png, CompressionType::Fast, PngFilter::Adaptive).write_image(
+        img.as_raw(),
+        img.width(),
+        img.height(),
+        ExtendedColorType::Rgba8,
+    )?;
+    Ok(png)
+}
+
 /// Ajusta el tamaño para el modelo de visión y lo codifica como PNG en base64.
 pub fn to_png_base64(img: &RgbaImage) -> Result<String> {
     let mut rgb = RgbImage::from_fn(img.width(), img.height(), |x, y| {

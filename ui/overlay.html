@@ -34,6 +34,9 @@
     font: 14px "Segoe UI", system-ui, sans-serif; pointer-events: none; white-space: nowrap;
   }
   body.dragging #hint { display: none; }
+  /* Modo traducir: una etiqueta azul al inicio del aviso. */
+  #hint .mode { display: none; margin-right: 10px; padding: 2px 9px; border-radius: 6px; background: #2563eb; font-weight: 600; }
+  body.translate #hint .mode { display: inline-block; }
 </style>
 </head>
 <body>
@@ -42,7 +45,7 @@
 <div id="gy" class="guide"></div>
 <div id="sel"></div>
 <div id="size"></div>
-<div id="hint">Arrastra sobre el texto que quieres escuchar · Esc o clic derecho para cancelar</div>
+<div id="hint"><span class="mode">Traducir en su lugar</span><span id="hint-text">Arrastra sobre el texto que quieres escuchar · Esc o clic derecho para cancelar</span></div>
 <script>
   const { invoke, convertFileSrc } = window.__TAURI__.core;
   const { listen } = window.__TAURI__.event;
@@ -85,6 +88,11 @@
   listen('overlay:show', async ({ payload }) => {
     reset();
     clearShot();
+    const translate = payload.mode === 'translate';
+    document.body.classList.toggle('translate', translate);
+    $('hint-text').textContent = translate
+      ? 'Arrastra sobre el texto que quieres traducir · Esc o clic derecho para cancelar'
+      : 'Arrastra sobre el texto que quieres escuchar · Esc o clic derecho para cancelar';
     guides(payload.x * innerWidth, payload.y * innerHeight);
     const url = convertFileSrc(String(payload.shot), 'shot');
     const t0 = performance.now();
