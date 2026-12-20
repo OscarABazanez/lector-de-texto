@@ -247,7 +247,7 @@ impl Producer {
 
         let llm = self.deps.llm.clone();
         if !llm.has_key() {
-            return self.ocr_fallback(img, "Falta la API key de Anthropic (Ajustes en la bandeja).").await;
+            return self.ocr_fallback(img, "Falta la API key de Anthropic (en Ajustes de Lector).").await;
         }
         let cancel = self.cancel.clone();
         let (precise, adaptive) = (self.settings.precise, self.settings.adaptive);
@@ -295,7 +295,21 @@ impl Producer {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    async fn ocr_fallback(&mut self, img: RgbaImage, reason: &str) {
+        self.notice(&format!("{reason} Leo con el OCR de macOS (sin fórmulas)."));
+        match tokio::task::spawn_blocking(move || crate::vision::recognize_text(&img)).await {
+            Ok(Ok(text)) => {
+                for seg in self.parser.push(&text) {
+                    self.on_segment(seg);
+                }
+            }
+            Ok(Err(e)) => self.notice(&format!("El OCR de macOS falló: {e:#}")),
+            Err(e) => self.notice(&format!("El OCR de macOS falló: {e}")),
+        }
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
     async fn ocr_fallback(&mut self, _img: RgbaImage, reason: &str) {
         self.notice(reason);
     }

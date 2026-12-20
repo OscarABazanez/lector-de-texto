@@ -1,5 +1,6 @@
-//! Modelos de PaddleOCR (PP-OCRv6 small, ~31 MB): se descargan la primera vez que se traduce y
-//! viven en `%LOCALAPPDATA%\lector\models`. Las versiones y los hashes están fijos.
+//! Modelos de PaddleOCR (PP-OCRv6 small, ~31 MB), el OCR de Windows: se descargan la primera vez
+//! que se traduce y viven en `%LOCALAPPDATA%\lector\models`. Las versiones y los hashes están
+//! fijos. En macOS se usa el OCR del sistema (Vision) y no hay nada que descargar.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -36,6 +37,9 @@ pub const REC: ModelFile = ModelFile {
 
 const ALL: [&ModelFile; 2] = [&DET, &REC];
 
+/// Si este sistema necesita descargar los modelos (sólo Windows).
+pub const NEEDED: bool = cfg!(windows);
+
 pub fn total_size() -> u64 {
     ALL.iter().map(|m| m.size).sum()
 }
@@ -55,16 +59,27 @@ pub struct Status {
     pub installed: bool,
     pub size: u64,
     pub dir: String,
-    /// En macOS todavía no hay OCR local.
     pub supported: bool,
+    /// El OCR viene con el sistema (Vision en macOS): no se descarga ni se quita.
+    pub native: bool,
 }
 
 pub fn status() -> Status {
+    if !NEEDED {
+        return Status {
+            installed: cfg!(target_os = "macos"),
+            size: 0,
+            dir: String::new(),
+            supported: cfg!(target_os = "macos"),
+            native: true,
+        };
+    }
     Status {
         installed: installed(),
         size: total_size(),
         dir: dir().map(|d| d.display().to_string()).unwrap_or_default(),
-        supported: cfg!(windows),
+        supported: true,
+        native: false,
     }
 }
 

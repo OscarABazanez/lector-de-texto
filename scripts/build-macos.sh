@@ -13,7 +13,9 @@ fi
 cargo tauri --version >/dev/null 2>&1 || cargo install tauri-cli --version "^2" --locked
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
-cargo tauri build --target universal-apple-darwin --bundles app,dmg
+# CI=true: el .dmg se arma sin pedirle a Finder (por AppleScript) que acomode su ventana. Ese paso
+# necesita el permiso de Automatización de la terminal y, sin él, falla por tiempo agotado.
+CI=true cargo tauri build --target universal-apple-darwin --bundles app,dmg
 
 echo
 echo "Listo:"

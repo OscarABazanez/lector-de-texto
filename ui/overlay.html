@@ -37,6 +37,31 @@
   /* Modo traducir: una etiqueta azul al inicio del aviso. */
   #hint .mode { display: none; margin-right: 10px; padding: 2px 9px; border-radius: 6px; background: #2563eb; font-weight: 600; }
   body.translate #hint .mode { display: inline-block; }
+
+  /* En una Mac con notch el aviso sale de él, con la forma de la isla: el modo a la izquierda de la
+     cámara, Esc a la derecha y la instrucción en un renglón abajo. `--nx` es el centro del notch. */
+  #nhint {
+    display: none; position: fixed; top: 0; left: var(--nx); transform: translateX(-50%);
+    width: calc(var(--nw) + 240px); border-radius: 0 0 20px 20px; background: #000; color: #f5f5f7;
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; pointer-events: none;
+    box-shadow: 0 8px 18px rgba(0, 0, 0, 0.35);
+  }
+  body.notch #nhint { display: block; }
+  body.notch #hint { display: none; }
+  #nhint::before, #nhint::after { content: ''; position: absolute; top: 0; width: 10px; height: 10px; }
+  #nhint::before { right: 100%; background: radial-gradient(circle at 0 100%, transparent 9.5px, #000 10px); }
+  #nhint::after { left: 100%; background: radial-gradient(circle at 100% 100%, transparent 9.5px, #000 10px); }
+  #nhint .band { display: grid; grid-template-columns: 1fr var(--nw) 1fr; height: var(--nh); align-items: center; }
+  #nhint .lbl { justify-self: start; margin-left: 16px; display: flex; align-items: center; gap: 7px; font-weight: 600; }
+  #nhint .lbl svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  body.translate #nhint .lbl span { padding: 1px 8px; border-radius: 6px; background: #2563eb; }
+  #nhint kbd {
+    grid-column: 3; justify-self: end; margin-right: 14px; padding: 2px 7px; border-radius: 5px; background: #2c2c2e;
+    color: #d1d1d6; font: 600 11.5px -apple-system, system-ui, sans-serif;
+  }
+  #nhint .chin { padding: 1px 16px 9px; text-align: center; color: #d1d1d6; font-size: 12.5px; white-space: nowrap; }
+  /* Al arrastrar queda sólo la franja del notch: el renglón taparía lo que se selecciona. */
+  body.dragging #nhint .chin { display: none; }
 </style>
 </head>
 <body>
@@ -46,6 +71,13 @@
 <div id="sel"></div>
 <div id="size"></div>
 <div id="hint"><span class="mode">Traducir en su lugar</span><span id="hint-text">Arrastra sobre el texto que quieres escuchar · Esc o clic derecho para cancelar</span></div>
+<div id="nhint" aria-hidden="true">
+  <div class="band">
+    <span class="lbl"><svg viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 0 1 2-2h3"></path><path d="M16 3h3a2 2 0 0 1 2 2v3"></path><path d="M21 16v3a2 2 0 0 1-2 2h-3"></path><path d="M8 21H5a2 2 0 0 1-2-2v-3"></path></svg><span id="nhint-mode">Leer</span></span>
+    <kbd>esc</kbd>
+  </div>
+  <div class="chin" id="nhint-text">Arrastra sobre el texto que quieres escuchar</div>
+</div>
 <script>
   const { invoke, convertFileSrc } = window.__TAURI__.core;
   const { listen } = window.__TAURI__.event;
@@ -93,6 +125,16 @@
     $('hint-text').textContent = translate
       ? 'Arrastra sobre el texto que quieres traducir · Esc o clic derecho para cancelar'
       : 'Arrastra sobre el texto que quieres escuchar · Esc o clic derecho para cancelar';
+    const n = payload.notch;
+    document.body.classList.toggle('notch', !!n);
+    if (n) {
+      const st = $('nhint').style;
+      st.setProperty('--nx', `${n.center}px`);
+      st.setProperty('--nw', `${n.w}px`);
+      st.setProperty('--nh', `${n.h}px`);
+      $('nhint-mode').textContent = translate ? 'Traducir' : 'Leer';
+      $('nhint-text').textContent = `Arrastra sobre el texto que quieres ${translate ? 'traducir' : 'escuchar'}`;
+    }
     guides(payload.x * innerWidth, payload.y * innerHeight);
     const url = convertFileSrc(String(payload.shot), 'shot');
     const t0 = performance.now();

@@ -14,6 +14,12 @@ const Settings = (() => {
     if (radio) radio.checked = true;
   };
 
+  /** El campo muestra el atajo a la manera del sistema y guarda el valor de config.toml aparte. */
+  function setHotkey(el, accel) {
+    el.dataset.value = accel;
+    el.value = keyLabel(accel);
+  }
+
   /** Texto de estado: verde si `ok`, rojo si `ok === false`, gris si no se indica. */
   function setMsg(el, text, ok) {
     el.textContent = text;
@@ -59,7 +65,7 @@ const Settings = (() => {
   /** Guarda en `cfg` lo que muestra el formulario. */
   function collect() {
     const eng = engine();
-    cfg.hotkey = $('s-hotkey').value;
+    cfg.hotkey = $('s-hotkey').dataset.value;
     cfg.llm.model = $('s-model').value.trim();
     cfg.llm.precise_mode = $('s-precise').checked;
     cfg.llm.adaptive = $('s-adaptive').checked;
@@ -71,7 +77,8 @@ const Settings = (() => {
     cfg.ui.default_language = lang();
     cfg.ui.math_parts = $('s-math_parts').checked;
     cfg.ui.scale = parseFloat($('s-scale').value);
-    cfg.translate.hotkey = $('s-tr_hotkey').value;
+    cfg.ui.notch = document.querySelector('input[name=s-notch]:checked')?.value !== 'bar';
+    cfg.translate.hotkey = $('s-tr_hotkey').dataset.value;
     cfg.translate.target = trTarget();
     cfg.translate.free_memory = $('s-tr_free').checked;
   }
@@ -84,8 +91,12 @@ const Settings = (() => {
   function showOcr(st) {
     ocr = st;
     const btn = $('s-ocr_btn');
-    if (!st.supported) {
-      $('s-ocr_status').textContent = 'Todavía no está disponible en macOS';
+    // El OCR del sistema (Vision en macOS) no se descarga ni ocupa memoria de Lector.
+    $('s-tr_free').closest('.item').style.display = st.native ? 'none' : '';
+    if (!st.supported || st.native) {
+      $('s-ocr_status').textContent = st.supported
+        ? 'OCR de macOS · viene con el sistema, sin descargas · japonés, chino, coreano y 30 idiomas más'
+        : 'No está disponible en este sistema';
       btn.hidden = true;
       return;
     }
@@ -133,7 +144,7 @@ const Settings = (() => {
     $('p-scroller').scrollTop = 0;
     try {
       cfg = await invoke('get_config');
-      $('s-hotkey').value = cfg.hotkey;
+      setHotkey($('s-hotkey'), cfg.hotkey);
       $('s-model').value = cfg.llm.model;
       $('s-precise').checked = cfg.llm.precise_mode;
       $('s-adaptive').checked = cfg.llm.adaptive;
@@ -142,7 +153,8 @@ const Settings = (() => {
       check('s-lang', cfg.ui.default_language);
       $('s-math_parts').checked = cfg.ui.math_parts;
       selectValue($('s-scale'), cfg.ui.scale, `${Math.round(cfg.ui.scale * 100)} %`);
-      $('s-tr_hotkey').value = cfg.translate.hotkey;
+      check('s-notch', cfg.ui.notch === false ? 'bar' : 'notch');
+      setHotkey($('s-tr_hotkey'), cfg.translate.hotkey);
       check('s-tr_target', cfg.translate.target);
       $('s-tr_free').checked = cfg.translate.free_memory;
       showOcr(await invoke('translate_models'));
@@ -153,19 +165,22 @@ const Settings = (() => {
     }
   }
 
+  // El notch sólo existe en las Mac.
+  $('s-notch_item').hidden = !IS_MAC;
+
   // Captura del atajo: clic en el campo y pulsar la combinación (Esc o Tab cancelan).
   const WAITING = 'Pulsa el atajo…';
   for (const hotkey of [$('s-hotkey'), $('s-tr_hotkey')]) captureHotkey(hotkey);
   function captureHotkey(hotkey) {
     let before = '';
     hotkey.addEventListener('focus', () => {
-      before = hotkey.value;
+      before = hotkey.dataset.value;
       hotkey.classList.add('capturing');
       hotkey.value = WAITING;
     });
     hotkey.addEventListener('blur', () => {
       hotkey.classList.remove('capturing');
-      if (hotkey.value === WAITING) hotkey.value = before;
+      if (hotkey.value === WAITING) setHotkey(hotkey, before);
     });
     hotkey.addEventListener('keydown', (e) => {
       e.stopPropagation();
@@ -181,8 +196,8 @@ const Settings = (() => {
       let key = e.code;
       if (key.startsWith('Key')) key = key.slice(3);
       else if (key.startsWith('Digit')) key = key.slice(5);
-      if (!parts.length) return setMsg($('s-msg'), 'El atajo necesita Ctrl, Alt, Shift o Win.', false);
-      hotkey.value = [...parts, key].join('+');
+      if (!parts.length) return setMsg($('s-msg'), IS_MAC ? 'El atajo necesita Control, Opción, Mayúsculas o Comando.' : 'El atajo necesita Ctrl, Alt, Shift o Win.', false);
+      setHotkey(hotkey, [...parts, key].join('+'));
       setMsg($('s-msg'), '');
       hotkey.blur();
     });
@@ -200,7 +215,7 @@ const Settings = (() => {
     const from =
       st.source === 'env' ? 'la variable de entorno ANTHROPIC_API_KEY' : 'el almacén de credenciales del sistema';
     if (st.present) setMsg($('s-key_msg'), `Key guardada en ${from} (…${st.hint}).`, true);
-    else setMsg($('s-key_msg'), 'Falta la API key: sin ella se usa el OCR de Windows (sin fórmulas).', false);
+    else setMsg($('s-key_msg'), 'Falta la API key: sin ella se usa el OCR del sistema (sin fórmulas).', false);
   }
 
   async function testLlm() {
