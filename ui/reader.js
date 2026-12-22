@@ -2,6 +2,32 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 const $ = (id) => document.getElementById(id);
+
+/** En Mac los atajos se escriben como en el resto del sistema (también lo usa settings.js). */
+const IS_MAC = navigator.userAgent.includes('Mac');
+if (IS_MAC) {
+  // ⌃⌥L para los atajos globales y ⌘ para los de la isla, donde Ctrl y ⌘ hacen lo mismo.
+  const macKeys = (s) =>
+    s.replace(/Ctrl\+Alt\+/g, '⌃⌥').replace(/Ctrl ([+−0])/g, '⌘$1').replace(/Ctrl\+/g, '⌘');
+  for (const el of document.querySelectorAll('[title]')) el.title = macKeys(el.title);
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    if (n.nodeValue.includes('Ctrl')) n.nodeValue = macKeys(n.nodeValue);
+  }
+}
+
+/** Un atajo de config.toml («Ctrl+Alt+L») como lo escribe cada sistema: igual en Windows, «⌃⌥L» en macOS. */
+function keyLabel(accel) {
+  if (!IS_MAC) return accel;
+  const sym = { ctrl: '⌃', control: '⌃', alt: '⌥', option: '⌥', shift: '⇧', super: '⌘', cmd: '⌘', command: '⌘', meta: '⌘' };
+  const parts = accel.split('+');
+  const key = parts.pop();
+  // macOS siempre los ordena ⌃⌥⇧⌘.
+  const order = '⌃⌥⇧⌘';
+  const mods = parts.map((p) => sym[p.trim().toLowerCase()] ?? p).sort((x, y) => order.indexOf(x) - order.indexOf(y));
+  return mods.join('') + key;
+}
+
 const island = $('island');
 const pill = $('pill');
 const panel = $('panel');
@@ -69,6 +95,9 @@ let mode = 'hidden';
 let prevMode = 'hidden';
 /** El usuario plegó la isla en esta lectura: sigue leyendo sin abrir el panel. */
 let folded = false;
+/** Notch de la cámara del que sale la isla (`{ w, h }` en px de la página, que son puntos);
+ *  `null` si flota bajo la barra de menús. */
+let notch = null;
 let hideTimer = null;
 
 listen('reader:event', ({ payload }) => handlers[payload.type]?.(payload));
@@ -114,7 +143,8 @@ const handlers = {
     setStatus(status, detail);
   },
   lang({ lang, voice }) {
-    langLabel = `${lang === 'en' ? 'Inglés' : 'Español'} · ${voiceName(voice)}`;
+    // Sin nombre cuando suena la voz predeterminada del sistema.
+    langLabel = [lang === 'en' ? 'Inglés' : 'Español', voiceName(voice)].filter(Boolean).join(' · ');
     showNow();
   },
   notice({ msg }) {
@@ -181,6 +211,7 @@ function scheduleHide() {
 
 function layout() {
   island.classList.toggle('hidden', mode === 'hidden');
+  if (mode !== 'pill') island.classList.remove('chin');
   island.classList.toggle('open', mode === 'panel' || mode === 'settings');
   island.classList.toggle('settings', mode === 'settings');
   island.classList.toggle('folded', mode === 'pill' && folded);
@@ -195,6 +226,8 @@ function layout() {
     w = panelWidth();
     panel.style.width = `${w}px`;
     h = panelHeight();
+  } else if (notch) {
+    ({ w, h } = notchPill());
   } else if (folded && (status === 'reading' || status === 'paused')) {
     w = Math.min(sc(FOLDED.w), maxWidth());
     h = sc(FOLDED.h);
@@ -205,6 +238,34 @@ function layout() {
   }
   pill.style.width = `${w}px`;
   resize(w, h);
+}
+
+/**
+ * La píldora saliendo del notch: alas iguales a los lados de la cámara (el indicador a la izquierda,
+ * texto y botones a la derecha) y, si el texto no cabe o es la frase que se lee, un renglón abajo.
+ */
+function notchPill() {
+  const reading = status === 'reading' || status === 'paused';
+  const btns = folded ? (reading ? 2 : 1) : 0;
+  const btnW = btns ? btns * sc(30) + (btns - 1) * sc(4) : 0;
+  const clone = $('pill-text').cloneNode(true);
+  clone.removeAttribute('id');
+  clone.style.cssText = 'position: absolute; width: max-content; visibility: hidden;';
+  pill.appendChild(clone);
+  const textW = Math.ceil(clone.getBoundingClientRect().width) + 2;
+  clone.remove();
+  // Más el margen al borde de la isla y el aire junto a la cámara.
+  const right = textW + (btns ? btnW + sc(8) : 0) + sc(16) + sc(14);
+  const chin = (folded && reading) || right > sc(170);
+  const wing = Math.max(sc(120), chin ? btnW + sc(14) : right);
+  // Con letra grande los botones no caben en el alto del notch: la franja crece.
+  const band = Math.max(notch.h, sc(36));
+  island.classList.toggle('chin', chin);
+  island.style.setProperty('--band', `${band}px`);
+  return {
+    w: Math.min(Math.round(notch.w + 2 * wing), maxWidth()),
+    h: Math.round(band + (chin ? sc(34) : 0)),
+  };
 }
 
 /** Suma de propiedades de CSS en px (márgenes, rellenos) de un elemento. */
@@ -288,7 +349,8 @@ let shrinkTimer = null;
  */
 function resize(w, h) {
   const ww = w + 2 * sc(MARGIN.side);
-  const wh = h + sc(MARGIN.top) + sc(MARGIN.bottom);
+  // Saliendo del notch, la isla va pegada al borde de arriba de la ventana.
+  const wh = h + (notch ? 0 : sc(MARGIN.top)) + sc(MARGIN.bottom);
   clearTimeout(shrinkTimer);
   if (ww > win.w || wh > win.h) setWindow(Math.max(ww, win.w), Math.max(wh, win.h));
   island.style.width = `${w}px`;
@@ -834,6 +896,32 @@ window.addEventListener('keydown', (e) => {
 // La píldora se mide con el texto: si la letra carga después, se vuelve a medir.
 document.fonts.addEventListener('loadingdone', () => layout());
 
+/** La isla sale del notch (`n` = `{ w, h }`) o flota bajo la barra de menús (`null`). */
+function applyNotch(n) {
+  notch = n && n.w > 0 && n.h > 0 ? n : null;
+  document.body.classList.toggle('notch', !!notch);
+  if (notch) {
+    document.body.style.setProperty('--notch-w', `${notch.w}px`);
+    document.body.style.setProperty('--notch-h', `${notch.h}px`);
+  }
+  layout();
+}
+listen('island:notch', ({ payload }) => applyNotch(payload));
+invoke('island_notch').then(applyNotch).catch(() => {});
+
+// Recién mostrada, la isla crece desde el notch en vez de aparecer de golpe.
+listen('island:shown', () => {
+  if (!notch || mode === 'hidden') return;
+  const { width, height } = island.style;
+  island.style.transition = 'none';
+  island.style.width = `${notch.w}px`;
+  island.style.height = `${notch.h}px`;
+  void island.offsetWidth;
+  island.style.transition = '';
+  island.style.width = width;
+  island.style.height = height;
+});
+
 // Cambiado desde Ajustes (o guardado aquí mismo, que no cambia nada).
 listen('ui:scale', ({ payload }) => applyScale(payload, false));
 
@@ -843,6 +931,6 @@ invoke('get_config').then((cfg) => {
   showRate(cfg.tts.rate);
   const placeholder = document.querySelector('.placeholder');
   if (placeholder) {
-    placeholder.textContent = `Pulsa ${cfg.hotkey} y selecciona una zona de la pantalla para escucharla.`;
+    placeholder.textContent = `Pulsa ${keyLabel(cfg.hotkey)} y selecciona una zona de la pantalla para escucharla.`;
   }
 });

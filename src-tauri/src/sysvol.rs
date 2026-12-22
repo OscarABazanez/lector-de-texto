@@ -65,47 +65,123 @@ mod imp {
     }
 }
 
+/// CoreAudio: el volumen «virtual» de la salida predeterminada, el mismo de la barra de menús y de
+/// las teclas (sirve igual con bocinas, audífonos o Bluetooth). Son llamadas de microsegundos: la
+/// isla lo consulta cada 0.7 s, y lanzar `osascript` cada vez costaba ~50 ms de CPU.
 #[cfg(target_os = "macos")]
 mod imp {
-    use super::SysVolume;
-    use anyhow::{bail, Context};
+    use std::ffi::c_void;
 
-    async fn osascript(lines: &[&str]) -> anyhow::Result<String> {
-        let mut cmd = tokio::process::Command::new("osascript");
-        for l in lines {
-            cmd.arg("-e").arg(l);
-        }
-        let out = cmd.output().await.context("no se pudo ejecutar osascript")?;
-        if !out.status.success() {
-            bail!("osascript: {}", String::from_utf8_lossy(&out.stderr).trim());
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    use super::SysVolume;
+    use anyhow::bail;
+
+    #[repr(C)]
+    struct Address {
+        selector: u32,
+        scope: u32,
+        element: u32,
     }
 
-    /// «40,false» → 0.4 sin silencio.
-    fn parse(s: &str) -> anyhow::Result<SysVolume> {
-        let (level, muted) = s.split_once(',').context("respuesta inesperada de osascript")?;
-        Ok(SysVolume { level: level.trim().parse::<f32>()? / 100.0, muted: muted.trim() == "true" })
+    #[link(name = "CoreAudio", kind = "framework")]
+    extern "C" {
+        fn AudioObjectHasProperty(id: u32, address: *const Address) -> u8;
+        fn AudioObjectGetPropertyData(
+            id: u32,
+            address: *const Address,
+            qualifier_size: u32,
+            qualifier: *const c_void,
+            size: *mut u32,
+            data: *mut c_void,
+        ) -> i32;
+        fn AudioObjectSetPropertyData(
+            id: u32,
+            address: *const Address,
+            qualifier_size: u32,
+            qualifier: *const c_void,
+            size: u32,
+            data: *const c_void,
+        ) -> i32;
+    }
+
+    // El volumen virtual lo resuelve AudioToolbox.
+    #[link(name = "AudioToolbox", kind = "framework")]
+    extern "C" {}
+
+    const fn fourcc(s: &[u8; 4]) -> u32 {
+        u32::from_be_bytes(*s)
+    }
+    const SYSTEM_OBJECT: u32 = 1;
+    const DEFAULT_OUTPUT: u32 = fourcc(b"dOut");
+    const VIRTUAL_MAIN_VOLUME: u32 = fourcc(b"vmvc");
+    const MUTE: u32 = fourcc(b"mute");
+    const SCOPE_GLOBAL: u32 = fourcc(b"glob");
+    const SCOPE_OUTPUT: u32 = fourcc(b"outp");
+    const ELEMENT_MAIN: u32 = 0;
+
+    fn read<T: Copy + Default>(id: u32, address: &Address) -> Option<T> {
+        let mut value = T::default();
+        let mut size = std::mem::size_of::<T>() as u32;
+        // SAFETY: `value` mide `size` bytes; CoreAudio escribe como mucho eso.
+        let status = unsafe {
+            AudioObjectGetPropertyData(id, address, 0, std::ptr::null(), &mut size, (&mut value as *mut T).cast())
+        };
+        (status == 0).then_some(value)
+    }
+
+    fn write<T: Copy>(id: u32, address: &Address, value: T) -> bool {
+        // SAFETY: se pasa el tamaño exacto de `value`.
+        unsafe {
+            AudioObjectSetPropertyData(
+                id,
+                address,
+                0,
+                std::ptr::null(),
+                std::mem::size_of::<T>() as u32,
+                (&value as *const T).cast(),
+            ) == 0
+        }
+    }
+
+    /// La salida predeterminada se pide cada vez: cambia al conectar audífonos o bocinas.
+    fn device() -> anyhow::Result<u32> {
+        let address = Address { selector: DEFAULT_OUTPUT, scope: SCOPE_GLOBAL, element: ELEMENT_MAIN };
+        match read::<u32>(SYSTEM_OBJECT, &address) {
+            Some(id) if id != 0 => Ok(id),
+            _ => bail!("no hay salida de audio"),
+        }
+    }
+
+    const VOLUME: Address = Address { selector: VIRTUAL_MAIN_VOLUME, scope: SCOPE_OUTPUT, element: ELEMENT_MAIN };
+    const MUTED: Address = Address { selector: MUTE, scope: SCOPE_OUTPUT, element: ELEMENT_MAIN };
+
+    fn current(dev: u32) -> anyhow::Result<SysVolume> {
+        // SAFETY: consulta sin efectos secundarios.
+        if unsafe { AudioObjectHasProperty(dev, &VOLUME) } == 0 {
+            // Salidas sin control de volumen (HDMI, algunas interfaces de audio).
+            bail!("esta salida de audio no tiene control de volumen");
+        }
+        let level = read::<f32>(dev, &VOLUME).unwrap_or(0.0);
+        let muted = read::<u32>(dev, &MUTED).is_some_and(|m| m != 0);
+        Ok(SysVolume { level: level.clamp(0.0, 1.0), muted })
     }
 
     pub async fn get() -> anyhow::Result<SysVolume> {
-        parse(
-            &osascript(&[
-                "set s to get volume settings",
-                "return (output volume of s as string) & \",\" & (output muted of s as string)",
-            ])
-            .await?,
-        )
+        current(device()?)
     }
 
     pub async fn set(level: Option<f32>, muted: Option<bool>) -> anyhow::Result<SysVolume> {
+        let dev = device()?;
         if let Some(level) = level {
-            osascript(&[&format!("set volume output volume {}", (level * 100.0).round())]).await?;
+            if !write(dev, &VOLUME, level) {
+                bail!("no se pudo cambiar el volumen");
+            }
         }
         if let Some(muted) = muted {
-            osascript(&[&format!("set volume output muted {muted}")]).await?;
+            if !write(dev, &MUTED, u32::from(muted)) {
+                bail!("no se pudo silenciar esta salida de audio");
+            }
         }
-        get().await
+        current(dev)
     }
 }
 

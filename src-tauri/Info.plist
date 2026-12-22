@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Tauri lo agrega al Info.plist de Lector.app. App de la barra de menús: sin icono en el
+	     Dock, ni siquiera al arrancar (en desarrollo lo hace ActivationPolicy::Accessory). -->
+	<key>LSUIElement</key>
+	<true/>
+</dict>
+</plist>

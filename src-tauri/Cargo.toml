@@ -64,6 +64,16 @@ windows = { version = "0.62", features = [
   "Win32_System_Variant",
 ] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# OCR del sistema (Vision), permiso de grabación de pantalla y nivel de las ventanas. Las mismas
+# versiones que ya usan xcap y wry.
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSString", "NSObject"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage", "CGWindow"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSScreen", "NSWindow"] }
+objc2-vision = { version = "0.3", default-features = false, features = ["std", "objc2-core-graphics", "objc2-core-foundation", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes"] }
+
 # Las dependencias (captura, JPEG, audio) se optimizan también en desarrollo: sin esto
 # congelar la pantalla tarda casi un segundo en la compilación de pruebas.
 [profile.dev.package."*"]

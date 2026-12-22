@@ -1,5 +1,6 @@
-//! Traducir en su lugar: OCR local (PaddleOCR) → párrafos con su posición y colores → Haiku traduce
-//! sólo el texto → la página dibuja la traducción encima de la captura, en el mismo sitio.
+//! Traducir en su lugar: OCR local (PaddleOCR en Windows, Vision en macOS) → párrafos con su
+//! posición y colores → Haiku traduce sólo el texto → la página dibuja la traducción encima de la
+//! captura, en el mismo sitio.
 
 pub mod geom;
 pub mod layout;
@@ -58,6 +59,13 @@ impl Drop for Job {
     }
 }
 
+/// Confianza mínima de una línea; por debajo suele ser un icono o emoji leído como letras. La de
+/// Vision es muy gruesa (1, 0.5 o 0.3, y una línea en chino perfecta salió con 0.3): no se filtra.
+#[cfg(windows)]
+const MIN_SCORE: f32 = 0.75;
+#[cfg(not(windows))]
+const MIN_SCORE: f32 = 0.0;
+
 /// Tras este tiempo sin traducir, el OCR sale de la memoria.
 const IDLE_UNLOAD: Duration = Duration::from_secs(60);
 
@@ -95,10 +103,10 @@ pub fn start(llm: Arc<ClaudeClient>, ui: Arc<dyn TrUi>, img: RgbaImage, target: 
 }
 
 async fn run(llm: &ClaudeClient, ui: &dyn TrUi, img: RgbaImage, target: Lang, cancel: &CancellationToken) -> Result<()> {
-    if !cfg!(windows) {
-        anyhow::bail!("Traducir en su lugar todavía no está disponible en macOS");
+    if !cfg!(any(windows, target_os = "macos")) {
+        anyhow::bail!("Traducir en su lugar no está disponible en este sistema");
     }
-    if !models::installed() {
+    if models::NEEDED && !models::installed() {
         status(ui, Stage::Download, "");
         let mut last = 0u64;
         tokio::select! {
@@ -117,7 +125,7 @@ async fn run(llm: &ClaudeClient, ui: &dyn TrUi, img: RgbaImage, target: Lang, ca
     let (width, height) = img.dimensions();
     let lay = tokio::task::spawn_blocking(move || -> Result<layout::Layout> {
         let lines = ocr(&img)?;
-        Ok(layout::build(lines, &img))
+        Ok(layout::build(lines, &img, MIN_SCORE))
     })
     .await??;
     eprintln!(
@@ -188,21 +196,16 @@ fn ocr(img: &RgbaImage) -> Result<Vec<SrcLine>> {
     Ok(lines.into_iter().map(|l| SrcLine { rect: l.rect, text: l.text, score: l.score }).collect())
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn detecta_bloques_sin_traducir() {
-        assert!(super::untranslated("１月、パンチの", "１月、パンチの"));
-        assert!(super::untranslated("本当パンチ君", "本当 パンチ君。"));
-        assert!(!super::untranslated("本当パンチ君", "De verdad, Punch"));
-        // Lo que ya estaba en español puede volver igual.
-        assert!(!super::untranslated("Mostrar traducción", "Mostrar traducción"));
-    }
+/// Vision (el OCR de macOS) no necesita cargarse ni descargarse: el sistema lo administra.
+#[cfg(target_os = "macos")]
+fn ocr(img: &RgbaImage) -> Result<Vec<SrcLine>> {
+    let lines = crate::vision::recognize(img, crate::vision::Purpose::Translate)?;
+    Ok(lines.into_iter().map(|l| SrcLine { rect: l.rect, text: l.text, score: l.score }).collect())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn ocr(_img: &RgbaImage) -> Result<Vec<SrcLine>> {
-    anyhow::bail!("Traducir en su lugar todavía no está disponible en macOS")
+    anyhow::bail!("Traducir en su lugar no está disponible en este sistema")
 }
 
 /// Saca el OCR de la memoria si nadie lo usa en `IDLE_UNLOAD`.
@@ -229,5 +232,17 @@ pub fn unload() {
                 eprintln!("traducción: OCR liberado de la memoria");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn detecta_bloques_sin_traducir() {
+        assert!(super::untranslated("１月、パンチの", "１月、パンチの"));
+        assert!(super::untranslated("本当パンチ君", "本当 パンチ君。"));
+        assert!(!super::untranslated("本当パンチ君", "De verdad, Punch"));
+        // Lo que ya estaba en español puede volver igual.
+        assert!(!super::untranslated("Mostrar traducción", "Mostrar traducción"));
     }
 }

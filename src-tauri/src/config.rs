@@ -79,6 +79,9 @@ pub struct UiConfig {
     /// Tamaño de toda la isla (letra, fórmulas y botones): 1.0 es el normal. Los niveles que
     /// ofrece la interfaz van de 0.85 a 1.5.
     pub scale: f64,
+    /// En una Mac con notch la isla sale de él; si no, flota bajo la barra de menús. En los
+    /// monitores sin notch (y en Windows) siempre flota.
+    pub notch: bool,
 }
 
 impl Default for Config {
@@ -123,6 +126,7 @@ impl Default for UiConfig {
             default_language: Lang::Es,
             math_parts: true,
             scale: 1.0,
+            notch: true,
         }
     }
 }

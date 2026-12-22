@@ -2,11 +2,11 @@
 
 Lector de pantalla para Windows y macOS.
 
-1. Pulsas un atajo (**Ctrl+Alt+L**) y seleccionas una zona de la pantalla.
+1. Pulsas un atajo (**Ctrl+Alt+L**; en Mac **⌃⌥L**) y seleccionas una zona de la pantalla.
 2. Claude Haiku 5.5 (API de Anthropic) transcribe el texto y las fórmulas.
 3. La app lo lee en voz alta. Arriba al centro de la pantalla aparece una isla negra, al estilo de la isla dinámica de Apple, que se abre en un panel con el texto y resalta la palabra o la parte de la fórmula que está diciendo. Se puede plegar para seguir trabajando mientras lee.
 
-Con **Ctrl+Alt+T** la zona se **traduce en su lugar**, como Google Traductor con imágenes: la traducción queda encima del texto original, en la misma posición e inclinación, sobre el color del fondo (ver [Traducir en su lugar](#traducir-en-su-lugar)).
+Con **Ctrl+Alt+T** (**⌃⌥T** en Mac) la zona se **traduce en su lugar**, como Google Traductor con imágenes: la traducción queda encima del texto original, en la misma posición e inclinación, sobre el color del fondo (ver [Traducir en su lugar](#traducir-en-su-lugar)).
 
 Las fórmulas se leen como lo haría un profesor: *"ese sub theta de v sub uno coma v sub dos es igual a v sub uno transpuesta por v sub dos entre la norma dos de v sub uno…"*.
 
@@ -28,17 +28,17 @@ Atajo → captura del monitor (xcap) → overlay de selección → recorte PNG
 
 - La primera oración empieza a sonar mientras el modelo sigue transcribiendo el resto.
 - El modo rápido usa `thinking: {type: "disabled"}` con effort `low`: en las pruebas tardó entre 0.6 y 1.2 s al primer token y acertó todos los subíndices. El *modo preciso* usa thinking adaptativo.
-- Si no hay internet o la API key falla, se usa el OCR de Windows como respaldo (sin fórmulas).
+- Si no hay internet o la API key falla, se usa el OCR del sistema como respaldo (sin fórmulas): el de Windows o Vision en macOS.
 - Costo aproximado: ≈ $0.0003 por lectura ($0.10 / $0.50 por millón de tokens de entrada / salida).
 - Si las voces de Edge fallan (no hay internet), se cambia solo a las voces del sistema.
 
 ## Requisitos
 
-- Windows 10/11 con WebView2 (ya viene en Windows 11), o macOS 11 o posterior.
-- Rust (toolchain MSVC) y Visual Studio Build Tools con C++.
-- Una API key de Anthropic (console.anthropic.com). Se guarda desde **Ajustes** en el Administrador de credenciales de Windows, nunca en `config.toml`. También se acepta la variable de entorno `ANTHROPIC_API_KEY`.
+- Windows 10/11 con WebView2 (ya viene en Windows 11), o macOS 11 o posterior (para traducir japonés o coreano, macOS 13).
+- Para compilar: Rust y, en Windows, Visual Studio Build Tools con C++ (toolchain MSVC); en macOS, las herramientas de Xcode (`xcode-select --install`).
+- Una API key de Anthropic (console.anthropic.com). Se guarda desde **Ajustes** en el Administrador de credenciales de Windows o en el Llavero de macOS, nunca en `config.toml`. También se acepta la variable de entorno `ANTHROPIC_API_KEY`.
 - Las capturas se envían a Anthropic para transcribirlas. Al **traducir en su lugar** no: el texto se reconoce en el equipo y a Anthropic sólo va el texto.
-- Para traducir en su lugar, la primera vez se descargan los modelos de OCR (31 MB) de ModelScope (`modelscope.cn`, el repositorio de RapidOCR); van con el hash fijo y se guardan en `%LOCALAPPDATA%\lector\models`.
+- Para traducir en su lugar en Windows, la primera vez se descargan los modelos de OCR (31 MB) de ModelScope (`modelscope.cn`, el repositorio de RapidOCR); van con el hash fijo y se guardan en `%LOCALAPPDATA%\lector\models`. En macOS no hay descarga: se usa el OCR del sistema (Vision).
 
 ## Compilar y ejecutar
 
@@ -52,6 +52,8 @@ cargo run --example pipeline -- --text "Sea $v_1$ un vector."          # sin tra
 cargo run --example tts_marks -- "Similitud del coseno."            # marcas de tiempo de cada voz
 cargo clean                     # borra src-tauri\target (la caché de compilación)
 ```
+
+En macOS los mismos comandos, con `/` en las rutas (`../tests/fixtures/coseno.png`).
 
 Para probar la isla sin seleccionar con el mouse, la compilación de desarrollo lee una imagen al arrancar: `$env:LECTOR_DEMO="..\tests\fixtures\coseno.png"; cargo run`.
 
@@ -67,13 +69,13 @@ Las compilaciones se guardan en `src-tauri\target`, que crece con cada cambio: p
 
 Para publicar una versión: subir la versión en `src-tauri/Cargo.toml` y `tauri.conf.json`, generar el instalador, crear la etiqueta `v<versión>` en ese commit y un Release con el `.exe` adjunto (`gh release create v<versión> <instalador> --verify-tag`). Las versiones no se guardan como carpetas: el código de cada una queda en su etiqueta.
 
-El instalador de macOS sólo se puede generar en macOS, porque Apple no permite compilar sus apps desde Windows. Los instaladores no van firmados:
+El instalador de macOS sólo se puede generar en macOS, porque Apple no permite compilar sus apps desde Windows. Los instaladores no van firmados con un certificado de desarrollador:
 - en Windows, SmartScreen pide «Más información → Ejecutar de todas formas»;
-- en macOS, la primera vez hay que abrir la app con clic derecho → Abrir.
+- en macOS (firma *ad hoc*), la primera vez macOS dice que no puede verificar Lector: hay que cerrar el aviso e ir a Ajustes del Sistema → Privacidad y seguridad → «Abrir igualmente». Desde macOS 15 el clic derecho → Abrir ya no sirve. Al instalar una versión nueva, macOS puede volver a pedir el permiso de Grabación de pantalla.
 
 ## Configuración
 
-La configuración vive en `%APPDATA%\lector\config.toml` y también se edita desde **Ajustes**: «Ajustes…» en el icono de la bandeja, o ⚙ en la isla. Los ajustes se abren dentro de la isla, con el mismo diseño; **Guardar** los aplica y **Cancelar** o Esc los cierra sin cambios.
+La configuración vive en `%APPDATA%\lector\config.toml` (en macOS, `~/Library/Application Support/lector/config.toml`) y también se edita desde **Ajustes**: «Ajustes…» en el icono de la bandeja (la barra de menús en Mac), o ⚙ en la isla. Los ajustes se abren dentro de la isla, con el mismo diseño; **Guardar** los aplica y **Cancelar** o Esc los cierra sin cambios.
 
 | Clave | Por defecto |
 |---|---|
@@ -86,9 +88,10 @@ La configuración vive en `%APPDATA%\lector\config.toml` y también se edita des
 | `tts.edge_es` / `edge_en` | `es-MX-DaliaNeural` / `en-US-AriaNeural` |
 | `ui.default_language` | `es` |
 | `ui.scale` | `1.0`: tamaño de la isla (0.85, 1, 1.15, 1.3 o 1.5; se acepta de 0.5 a 2) |
+| `ui.notch` | `true`: en una Mac con notch la isla sale de él; `false` la deja bajo la barra de menús. En Ajustes: «Dónde aparece la isla» |
 | `translate.hotkey` | `Ctrl+Alt+T`: traducir una zona en su lugar |
 | `translate.target` | `es` (o `en`): idioma al que se traduce |
-| `translate.free_memory` | `true`: el OCR sale de la memoria tras un minuto sin usarlo |
+| `translate.free_memory` | `true`: el OCR sale de la memoria tras un minuto sin usarlo (en macOS no aplica: lo administra el sistema) |
 
 ## Uso del lector
 
@@ -128,7 +131,8 @@ La letra es Inter (licencia SIL OFL, `ui/vendor/inter/OFL.txt`), parecida a la d
 Cómo funciona:
 
 ```
-Zona → OCR local: PaddleOCR PP-OCRv6 small en ONNX Runtime (detector DB → líneas giradas → reconocedor CTC)
+Zona → OCR local: PaddleOCR PP-OCRv6 small en ONNX Runtime (detector DB → líneas giradas → reconocedor CTC);
+       en macOS, Vision (líneas con sus cuatro esquinas)
   → párrafos: líneas con el mismo ángulo, alto y renglón seguido; fondo (en cada extremo) y tinta de cada línea
   → Claude Haiku 5.5, sólo texto y en streaming: una línea «n|traducción» por párrafo
   → la tarjeta pinta un parche del color del fondo sobre cada línea y reparte la traducción en sus
@@ -140,7 +144,7 @@ Zona → OCR local: PaddleOCR PP-OCRv6 small en ONNX Runtime (detector DB → l�
 - En Ajustes → «Traducir en su lugar»: atajo, idioma de destino, descargar o quitar el OCR y liberar memoria.
 - Prueba sin interfaz: `cargo run --example translate -- [--traducir] [--cajas <carpeta>] imagen.png` (tiempos, memoria pico y, con `--cajas`, las líneas dibujadas). En desarrollo, `LECTOR_DEMO_TR=<imagen>` abre la tarjeta al arrancar.
 - ONNX Runtime va enlazado dentro de `lector.exe`; DirectML se carga en diferido (nunca, porque sólo se usa la CPU) y el instalador lleva junto al exe el runtime de C++ (`msvcp140*.dll`, `vcruntime140*.dll`), que `build.rs` toma de las Build Tools de Visual Studio.
-- En macOS todavía no está disponible (no hay OCR local para Mac).
+- En macOS el OCR es Vision, el del sistema (el de «Texto en vivo»): no hay modelos que descargar y reconoce japonés, chino, coreano y ~30 idiomas más. Medido en una Mac con Apple Silicon: ~0.05–0.3 s por captura.
 - Modelos: PaddleOCR (Apache-2.0), convertidos a ONNX por RapidOCR (Apache-2.0).
 
 ## Estructura
@@ -154,7 +158,9 @@ Zona → OCR local: PaddleOCR PP-OCRv6 small en ONNX Runtime (detector DB → l�
 | `src-tauri/src/secrets.rs` | API key en el almacén de credenciales del sistema |
 | `src-tauri/src/tts/` | Motores `winrt` (Windows), `say` (macOS) y `edge` |
 | `src-tauri/src/player.rs` | Audio y tiempos de resaltado |
-| `src-tauri/src/capture.rs`, `ocr.rs` | Captura de pantalla y OCR de respaldo |
+| `src-tauri/src/capture.rs`, `ocr.rs` | Captura de pantalla y OCR de respaldo de Windows |
+| `src-tauri/src/vision.rs` | OCR de macOS (Vision): respaldo del lector y Traducir en su lugar |
+| `src-tauri/src/macos.rs` | Permiso de Grabación de pantalla y ventanas sobre la barra de menús y la pantalla completa |
 | `src-tauri/src/translate/` | Traducir en su lugar: OCR PaddleOCR (`paddle.rs`), geometría del detector (`geom.rs`), párrafos y colores (`layout.rs`), descarga de modelos (`models.rs`) |
 | `src-tauri/src/llm/translate.rs` | Petición de traducción a Claude y lectura de las líneas `n|texto` |
 | `ui/translate.html`, `translate.js` | La tarjeta que dibuja la traducción sobre la zona |
@@ -162,10 +168,13 @@ Zona → OCR local: PaddleOCR PP-OCRv6 small en ONNX Runtime (detector DB → l�
 
 ## macOS
 
+- **Barra de menús:** Lector vive en la barra de menús, sin icono en el Dock. Su icono es monocromo, como los del sistema.
+- **Notch:** en las Mac con notch la isla sale de él, del mismo negro: crece desde la cámara, muestra el indicador a la izquierda y el texto o los botones a la derecha, y lo que no cabe va en un renglón debajo. El aviso de la selección también sale del notch. Las medidas no están fijas: se leen de la pantalla (`NSScreen`, `safeAreaInsets` y `auxiliaryTopLeftArea` / `auxiliaryTopRightArea`) cada vez que aparece la isla. En monitores sin notch, o con «Bajo la barra» en Ajustes, la isla flota bajo la barra de menús, como en Windows.
+- **Permiso:** la primera captura pide permiso de **Grabación de pantalla**. Sin él, macOS no da error: entrega sólo el fondo de escritorio. Por eso Lector lo revisa antes de capturar, muestra un aviso en la isla y, en el siguiente intento, abre Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla. Después de darlo hay que reabrir Lector.
+- **Atajos:** ⌃⌥L para leer y ⌃⌥T para traducir; en la isla, ⌘ hace lo mismo que Ctrl.
 - **Voz:** la del sistema, mediante el comando `say`. Usa la que elegiste en Ajustes del Sistema → Accesibilidad → Contenido leído; en Ajustes de Lector puedes elegir otra. `say` no informa cuándo empieza cada palabra, así que el resaltado se **estima** con la duración real de la voz.
-- **Permisos:** la primera captura pide permiso de **Grabación de pantalla** (Ajustes del Sistema → Privacidad y seguridad). Después de darlo hay que reabrir Lector.
-- **Atajo:** Control+Opción+L.
+- **OCR:** Vision, el del sistema. Sirve de respaldo sin internet (sin fórmulas) y para Traducir en su lugar. A veces la primera solicitud tarda ~13 s mientras macOS prepara el modelo (pasó siempre la primera vez que se abría un programa nuevo); Lector lo precalienta al arrancar y al pulsar ⌃⌥T, mientras seleccionas la zona.
+- **Volumen:** el de la barra de menús, con CoreAudio.
+- **Ventanas:** la selección cubre también la barra de menús y el Dock, y la isla y la tarjeta aparecen sobre las apps en pantalla completa y en todos los escritorios. Con monitores de distinta escala (una pantalla Retina y una normal) las ventanas se colocan en puntos.
 - **API key:** se guarda en el Llavero de macOS.
-- **Sin internet:** no hay OCR de respaldo (el de Windows no existe en Mac); se muestra un aviso.
 - Lo que es igual en los dos sistemas: Edge, el audio (rodio), la captura (xcap), el atajo y la interfaz.
-- **No está probado en una Mac real.** El código específico de macOS se compila y sus pruebas corren en Windows, pero la llamada a `say` y los permisos sólo se pueden comprobar en una Mac.

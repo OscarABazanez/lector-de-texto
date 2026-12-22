@@ -15,9 +15,6 @@ pub struct SrcLine {
     pub score: f32,
 }
 
-/// Por debajo, la línea suele ser un icono o emoji leído como letras: se deja como está.
-const MIN_SCORE: f32 = 0.75;
-
 /// Una línea lista para la página: geometría en píxeles de la captura, ángulo en grados.
 #[derive(Clone, Debug, Serialize)]
 pub struct OutLine {
@@ -124,11 +121,13 @@ fn letters(text: &str) -> usize {
     text.chars().filter(|c| c.is_alphabetic()).count()
 }
 
-pub fn build(lines: Vec<SrcLine>, img: &RgbaImage) -> Layout {
+/// `min_score`: por debajo de esa confianza la línea suele ser un icono o emoji leído como letras
+/// y se deja como está (depende del OCR).
+pub fn build(lines: Vec<SrcLine>, img: &RgbaImage, min_score: f32) -> Layout {
     // Fuera iconos y emoji leídos como texto, y símbolos sueltos («Q», «へ», «→»).
     let mut lines: Vec<SrcLine> = lines
         .into_iter()
-        .filter(|l| l.score >= MIN_SCORE && letters(&l.text) >= 2)
+        .filter(|l| l.score >= min_score && letters(&l.text) >= 2)
         .collect();
     lines.sort_by(|a, b| normal_pos(&a.rect).total_cmp(&normal_pos(&b.rect)));
 
@@ -333,7 +332,7 @@ mod tests {
             // Un emoji leído como kanji, con poca confianza.
             SrcLine { score: 0.66, ..line(1000.0, 500.0, 90.0, 28.0, 0.0, "で直固固") },
         ];
-        let lay = build(lines, &img);
+        let lay = build(lines, &img, 0.75);
         let sources: Vec<&str> = lay.blocks.iter().map(|b| b.source.as_str()).collect();
         assert_eq!(
             sources,
@@ -353,7 +352,7 @@ mod tests {
             line(250.0, 76.0, 90.0, 14.0, 0.0, "せいご"),
             line(300.0, 150.0, 480.0, 40.0, 0.0, "お母さんから"),
         ];
-        let lay = build(lines, &img);
+        let lay = build(lines, &img, 0.75);
         assert_eq!(lay.blocks.len(), 1);
         assert_eq!(lay.erase.len(), 1);
         assert_eq!(lay.erase[0].text, "せいご");
