@@ -2719,6 +2719,7 @@ version = "0.8.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "block2",
  "directories",
  "futures-util",
  "image",
@@ -2729,6 +2730,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation",
+ "objc2-quartz-core",
  "objc2-vision",
  "ort",
  "reqwest",
@@ -3561,6 +3563,7 @@ dependencies = [
  "bitflags 2.13.2",
  "objc2",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation",
 ]
 

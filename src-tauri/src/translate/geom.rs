@@ -1,11 +1,11 @@
 //! Geometría para el posproceso del detector de texto (DB): componentes conexas del mapa de
 //! probabilidad, envolvente convexa y rectángulo girado de área mínima. Sin OpenCV.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Rectángulo girado: centro, lados y ángulo del lado `w` (radianes, sentido horario en pantalla).
 /// Se normaliza con `w >= h`: `w` es la dirección del texto.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RotRect {
     pub cx: f32,
     pub cy: f32,

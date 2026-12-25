@@ -494,6 +494,10 @@ label.item { cursor: pointer; }
 .prefs select:focus-visible { box-shadow: 0 0 0 2px var(--focus); }
 .prefs input::placeholder { color: #636366; }
 .prefs input.hotkey { width: 9rem; text-align: center; font-weight: 600; cursor: pointer; caret-color: transparent; }
+/* Aviso de un atajo que choca con otro, debajo de su campo. */
+.item.clash { flex-wrap: wrap; border-top: 0; padding-top: 0; }
+.item.clash p { flex: 1 1 100%; margin: 0; color: var(--orange); font-size: 0.75rem; line-height: 1.4; }
+.prefs input.hotkey:disabled { opacity: 0.5; cursor: default; }
 .prefs input.hotkey.capturing { box-shadow: 0 0 0 2px var(--focus); color: var(--muted); }
 
 /* Interruptor como el de iOS. */

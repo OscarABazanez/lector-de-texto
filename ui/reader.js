@@ -1,5 +1,10 @@
 const { invoke } = window.__TAURI__.core;
-const { listen } = window.__TAURI__.event;
+
+/** Rust puede crear esta página en el momento de usarla: guarda lo que le manda hasta que avisa que ya
+ *  escucha (`page_ready`, al final de la carga). */
+const waits = [];
+const listen = (name, fn) => waits.push(window.__TAURI__.event.listen(name, fn));
+window.addEventListener('load', () => Promise.all(waits).then(() => invoke('page_ready')));
 
 const $ = (id) => document.getElementById(id);
 
@@ -21,7 +26,9 @@ function keyLabel(accel) {
   if (!IS_MAC) return accel;
   const sym = { ctrl: '⌃', control: '⌃', alt: '⌥', option: '⌥', shift: '⇧', super: '⌘', cmd: '⌘', command: '⌘', meta: '⌘' };
   const parts = accel.split('+');
-  const key = parts.pop();
+  const names = { Tab: '⇥', Space: 'Espacio', ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓' };
+  const last = parts.pop();
+  const key = names[last] ?? last;
   // macOS siempre los ordena ⌃⌥⇧⌘.
   const order = '⌃⌥⇧⌘';
   const mods = parts.map((p) => sym[p.trim().toLowerCase()] ?? p).sort((x, y) => order.indexOf(x) - order.indexOf(y));
@@ -215,6 +222,7 @@ function layout() {
   island.classList.toggle('open', mode === 'panel' || mode === 'settings');
   island.classList.toggle('settings', mode === 'settings');
   island.classList.toggle('folded', mode === 'pill' && folded);
+  watchVolume(mode !== 'hidden');
   if (mode === 'hidden') return;
   let w;
   let h;
@@ -519,7 +527,17 @@ const range = $('volume');
 range.addEventListener('pointerdown', () => (dragging = true));
 window.addEventListener('pointerup', () => (dragging = false));
 range.addEventListener('input', (e) => setVolume(Number(e.target.value) / 100));
-setInterval(() => mode !== 'hidden' && refreshVolume(), 700);
+/** El volumen también se cambia desde fuera: se consulta mientras la isla se ve, no con ella oculta. */
+let volumeTimer = null;
+function watchVolume(on) {
+  if (on && !volumeTimer) {
+    refreshVolume();
+    volumeTimer = setInterval(refreshVolume, 700);
+  } else if (!on && volumeTimer) {
+    clearInterval(volumeTimer);
+    volumeTimer = null;
+  }
+}
 
 // ----------------------------------------------------------------- ajustes
 

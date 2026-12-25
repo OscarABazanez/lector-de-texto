@@ -25,6 +25,34 @@ pub struct Config {
     pub tts: TtsConfig,
     pub ui: UiConfig,
     pub translate: TranslateConfig,
+    pub switcher: SwitcherConfig,
+}
+
+/// Cambiador de ventanas (⌥⇥), sólo en macOS.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SwitcherConfig {
+    pub enabled: bool,
+    pub hotkey: String,
+    /// Quedarse con el atajo aunque sea de macOS (por ejemplo ⌘⇥) mientras Lector esté abierto.
+    pub take_over: bool,
+    /// Cuántas pestañas se muestran de cada navegador, contando la que ya se ve; 0, sólo ventanas.
+    pub tabs: usize,
+    /// Tamaño del panel: 1.0 son miniaturas de 176 puntos de alto.
+    pub scale: f64,
+}
+
+impl Default for SwitcherConfig {
+    fn default() -> Self {
+        Self { enabled: true, hotkey: "Alt+Tab".into(), take_over: false, tabs: 5, scale: 0.75 }
+    }
+}
+
+impl SwitcherConfig {
+    /// Ni ilegible ni más grande que la pantalla, aunque config.toml diga otra cosa.
+    pub fn clamp_scale(scale: f64) -> f64 {
+        if scale.is_finite() { scale.clamp(0.4, 1.5) } else { 0.75 }
+    }
 }
 
 /// Traducir en su lugar (Ctrl+Alt+T): OCR local y traducción con Claude.
@@ -92,6 +120,7 @@ impl Default for Config {
             tts: TtsConfig::default(),
             ui: UiConfig::default(),
             translate: TranslateConfig::default(),
+            switcher: SwitcherConfig::default(),
         }
     }
 }
@@ -242,6 +271,17 @@ mod tests {
         let cfg: Config = toml::from_str("[translate]\ntarget = \"en\"\n").unwrap();
         assert_eq!(cfg.translate.target, Lang::En);
         assert_eq!(cfg.translate.hotkey, "Ctrl+Alt+T");
+    }
+
+    #[test]
+    fn cambiador_en_configuraciones_anteriores() {
+        let cfg: Config = toml::from_str("hotkey = \"Ctrl+Alt+L\"\n").unwrap();
+        assert_eq!(cfg.switcher, SwitcherConfig::default());
+        let cfg: Config = toml::from_str("[switcher]\nhotkey = \"Super+Tab\"\ntake_over = true\n").unwrap();
+        assert!(cfg.switcher.enabled && cfg.switcher.take_over);
+        assert_eq!(cfg.switcher.hotkey, "Super+Tab");
+        assert_eq!(SwitcherConfig::clamp_scale(9.0), 1.5);
+        assert_eq!(SwitcherConfig::clamp_scale(f64::NAN), 0.75);
     }
 
     #[test]

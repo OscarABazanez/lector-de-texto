@@ -14,9 +14,10 @@ use tauri::{
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
-use crate::capture::{self, FracRect};
-use crate::config::{Config, Engine, UiConfig};
+use crate::capture::{self, FracRect, Screen};
+use crate::config::{Config, Engine, SwitcherConfig, UiConfig};
 use crate::doc::Target;
+use crate::hotkeys;
 use crate::lang::Lang;
 use crate::llm::claude::{self, ClaudeClient};
 use crate::llm::MathSpeaker;
@@ -79,7 +80,7 @@ struct Selection {
     id: u64,
     /// La misma captura en JPEG: la ventana de selección la muestra congelada.
     jpeg: Arc<Vec<u8>>,
-    image: RgbaImage,
+    image: Screen,
     /// Monitor de la captura: ahí aparece la isla.
     area: MonArea,
     /// Posición y tamaño físicos del monitor (la selección llega en fracciones de él).
@@ -152,6 +153,8 @@ struct TrayItems {
     system: CheckMenuItem<Wry>,
     edge: CheckMenuItem<Wry>,
     precise: CheckMenuItem<Wry>,
+    #[cfg(target_os = "macos")]
+    switcher: CheckMenuItem<Wry>,
 }
 
 struct AppState {
@@ -161,6 +164,11 @@ struct AppState {
     tts: Arc<Tts>,
     player: Arc<Player>,
     selection: Mutex<Option<Selection>>,
+    /// Lo último que se mandó a la página de selección, por si apenas se está creando.
+    overlay_payload: Mutex<Option<serde_json::Value>>,
+    reader_page: Mutex<ReaderPage>,
+    /// Cambia con cada uso de las páginas (ver `release_pages`).
+    page_use: AtomicU64,
     reading: Mutex<Option<Reading>>,
     next_id: AtomicU64,
     tray: Mutex<Option<TrayItems>>,
@@ -173,11 +181,105 @@ struct TauriUi(AppHandle);
 
 impl Ui for TauriUi {
     fn emit(&self, ev: UiEvent) {
-        let _ = self.0.emit_to("reader", "reader:event", ev);
+        to_reader(&self.0, "reader:event", ev);
     }
 }
 
+/// En macOS las páginas de la isla y de la selección se crean al usarlas y se sueltan tras un rato: cada
+/// una es un proceso de WebKit que ocupa 20 MB recién abierto y más de 100 con uso. En Windows se
+/// crean al arrancar.
+const LAZY_PAGES: bool = cfg!(target_os = "macos");
+const RELEASE_PAGES_AFTER: Duration = Duration::from_secs(120);
+
+/// La página de la isla: lo que se le manda antes de que escuche se guarda, en orden.
+#[derive(Default)]
+struct ReaderPage {
+    ready: bool,
+    queue: Vec<(&'static str, serde_json::Value)>,
+}
+
+fn to_reader(app: &AppHandle, event: &'static str, payload: impl serde::Serialize + Clone) {
+    let st = app.state::<AppState>();
+    let mut page = st.reader_page.lock().unwrap();
+    if page.ready {
+        let _ = app.emit_to("reader", event, payload);
+    } else if let Ok(v) = serde_json::to_value(payload) {
+        page.queue.push((event, v));
+    }
+}
+
+/// La página de la isla ya escucha: recibe lo que la esperaba.
+#[tauri::command]
+fn page_ready(app: AppHandle) {
+    let st = app.state::<AppState>();
+    let mut page = st.reader_page.lock().unwrap();
+    page.ready = true;
+    for (event, payload) in std::mem::take(&mut page.queue) {
+        let _ = app.emit_to("reader", event, payload);
+    }
+}
+
+/// La ventana de la isla; la crea si no existe. No llamar con candados de `AppState` tomados: espera al
+/// hilo principal.
+fn ensure_reader(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    app.state::<AppState>().page_use.fetch_add(1, Ordering::Relaxed);
+    app.get_webview_window("reader").or_else(|| {
+        build_reader(app).inspect_err(|e| eprintln!("no se pudo crear la isla: {e}")).ok()
+    })
+}
+
+fn ensure_overlay(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    app.state::<AppState>().page_use.fetch_add(1, Ordering::Relaxed);
+    app.get_webview_window("overlay").or_else(|| {
+        build_overlay(app).inspect_err(|e| eprintln!("no se pudo crear la selección: {e}")).ok()
+    })
+}
+
+/// Oculta la isla. La captura de la última lectura ya no se puede traducir desde ella: se suelta.
+fn hide_reader(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("reader") {
+        let _ = w.hide();
+    }
+    app.state::<AppState>().last_capture.lock().unwrap().take();
+    release_pages(app);
+}
+
+/// Suelta las páginas si nadie las usa en un rato.
+fn release_pages(app: &AppHandle) {
+    if !LAZY_PAGES {
+        return;
+    }
+    let used = app.state::<AppState>().page_use.fetch_add(1, Ordering::Relaxed) + 1;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let wait = RELEASE_PAGES_AFTER;
+        // Sólo en desarrollo: LECTOR_DEMO_SOLTAR=<segundos> no espera los dos minutos.
+        #[cfg(debug_assertions)]
+        let wait = std::env::var("LECTOR_DEMO_SOLTAR").ok().and_then(|s| s.parse().ok()).map_or(wait, Duration::from_secs);
+        tokio::time::sleep(wait).await;
+        let st = app.state::<AppState>();
+        let visible = |label: &str| app.get_webview_window(label).is_some_and(|w| w.is_visible().unwrap_or(true));
+        if st.page_use.load(Ordering::Relaxed) != used || visible("reader") || visible("overlay") {
+            return;
+        }
+        *st.reader_page.lock().unwrap() = ReaderPage::default();
+        for label in ["reader", "overlay"] {
+            if let Some(w) = app.get_webview_window(label) {
+                let _ = w.destroy();
+            }
+        }
+        #[cfg(target_os = "macos")]
+        crate::macos::give_back_memory();
+        eprintln!("páginas sueltas");
+    });
+}
+
 pub fn run() {
+    // Lector casi sólo espera a la red: un hilo por núcleo (14 en una M5 Pro) era de más.
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("tokio");
+    tauri::async_runtime::set(runtime.handle().clone());
+    // Vive lo que la app.
+    std::mem::forget(runtime);
     let cfg = Config::load();
     tauri::Builder::default()
         // La ventana de selección pide aquí la captura congelada: shot://localhost/<id>.
@@ -213,6 +315,10 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
+                    #[cfg(target_os = "macos")]
+                    if crate::switcher::on_shortcut(app, shortcut, event.state() == ShortcutState::Pressed) {
+                        return;
+                    }
                     if event.state() == ShortcutState::Pressed {
                         let translate = app.try_state::<AppState>().is_some_and(|st| {
                             let hotkey = st.cfg.lock().unwrap().translate.hotkey.clone();
@@ -246,6 +352,9 @@ pub fn run() {
                 tts: Arc::new(Tts::default()),
                 player: Arc::new(player),
                 selection: Mutex::new(None),
+                overlay_payload: Mutex::new(None),
+                reader_page: Mutex::default(),
+                page_use: AtomicU64::new(0),
                 reading: Mutex::new(None),
                 next_id: AtomicU64::new(1),
                 tray: Mutex::new(None),
@@ -253,29 +362,67 @@ pub fn run() {
                 last_capture: Mutex::new(None),
                 translation: Mutex::new(None),
             });
-            // Las ventanas se crean aquí y no en tauri.conf.json: sus páginas llaman
-            // comandos al cargar y el estado ya debe existir.
-            create_windows(&handle)?;
+            // Las ventanas no se crean en tauri.conf.json: sus páginas llaman comandos al cargar y
+            // el estado ya debe existir.
+            if !LAZY_PAGES {
+                build_reader(&handle)?;
+                build_overlay(&handle)?;
+            }
+            #[cfg(target_os = "macos")]
+            crate::switcher::setup(&handle);
             build_tray(&handle, &cfg)?;
-            if let Err(e) = app.global_shortcut().register(cfg.hotkey.as_str()) {
-                eprintln!("no se pudo registrar el atajo {}: {e}", cfg.hotkey);
-            }
-            if let Err(e) = app.global_shortcut().register(cfg.translate.hotkey.as_str()) {
-                eprintln!("no se pudo registrar el atajo de traducción {}: {e}", cfg.translate.hotkey);
-            }
+            register_hotkeys(&handle, &cfg);
             // Sólo en desarrollo: LECTOR_DEMO=<imagen> la lee al arrancar, como si se hubiera
             // seleccionado en pantalla. Sirve para probar la isla sin usar el mouse.
             #[cfg(debug_assertions)]
             if let Ok(path) = std::env::var("LECTOR_DEMO") {
                 let app = handle.clone();
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                    match image::open(&path) {
-                        Ok(img) => {
-                            start_reading(&app, Input::Image(img.to_rgba8()));
-                            show_island(&app, None);
+                    // LECTOR_DEMO_CERRAR=<segundos>: la cierra pasado ese tiempo, espera a que se suelten
+                    // las páginas y la lee otra vez.
+                    let close = std::env::var("LECTOR_DEMO_CERRAR").ok().and_then(|s| s.parse().ok());
+                    for _ in 0..if close.is_some() { 2 } else { 1 } {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        match image::open(&path) {
+                            Ok(img) => {
+                                start_reading(&app, Input::Image(img.to_rgba8()));
+                                // LECTOR_DEMO_OCULTA: sin mostrar la isla, para medir sin estorbar.
+                                if std::env::var_os("LECTOR_DEMO_OCULTA").is_some() {
+                                    ensure_reader(&app);
+                                } else {
+                                    show_island(&app, None);
+                                }
+                            }
+                            Err(e) => eprintln!("LECTOR_DEMO {path}: {e}"),
                         }
-                        Err(e) => eprintln!("LECTOR_DEMO {path}: {e}"),
+                        if let Some(s) = close {
+                            tokio::time::sleep(Duration::from_secs(s)).await;
+                            reader_close(app.clone());
+                            tokio::time::sleep(Duration::from_secs(7)).await;
+                        }
+                    }
+                });
+            }
+            // Sólo en desarrollo: LECTOR_DEMO_SEL=<veces> abre la selección y la cancela, para medir cuánto
+            // tarda en aparecer con su página recién creada y ya cargada.
+            #[cfg(debug_assertions)]
+            if let Some(times) = std::env::var("LECTOR_DEMO_SEL").ok().and_then(|n| n.parse::<u32>().ok()) {
+                let app = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(4)).await;
+                    for n in 1..=times {
+                        let t = Instant::now();
+                        begin_selection(app.clone(), Mode::Read);
+                        let seen = |app: &AppHandle| {
+                            app.get_webview_window("overlay").is_some_and(|o| o.is_visible().unwrap_or(false))
+                        };
+                        while !seen(&app) && t.elapsed() < Duration::from_secs(5) {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        eprintln!("selección {n}: visible en {} ms", t.elapsed().as_millis());
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        selection_cancel(app.clone());
+                        tokio::time::sleep(Duration::from_millis(1200)).await;
                     }
                 });
             }
@@ -302,16 +449,18 @@ pub fn run() {
                 });
             }
             tauri::async_runtime::spawn(check_llm(handle, llm));
-            // Sin usarlo en un rato, el OCR de macOS tarda segundos en cargarse.
             #[cfg(target_os = "macos")]
-            crate::vision::warm_up();
+            {
+                crate::vision::helper::enable();
+                crate::vision::warm_up_if_new();
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "reader" {
                     api.prevent_close();
-                    let _ = window.hide();
+                    hide_reader(window.app_handle());
                     stop_reading(window.app_handle());
                 } else if window.label().starts_with("translate-") {
                     // Alt+F4 sobre la tarjeta: se cierra como con Esc.
@@ -322,7 +471,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             selection_done,
             selection_cancel,
+            overlay_hello,
             overlay_ready,
+            page_ready,
             ui_log,
             player_toggle,
             player_stop,
@@ -338,6 +489,10 @@ pub fn run() {
             island_resize,
             get_config,
             save_config,
+            hotkey_check,
+            hotkeys_pause,
+            open_keyboard_settings,
+            accessibility,
             list_voices,
             test_voice,
             llm_status,
@@ -365,9 +520,8 @@ pub fn run() {
 const ISLAND_W: f64 = 260.0;
 const ISLAND_H: f64 = 74.0;
 
-/// Lector y overlay se crean ocultos al arrancar para que aparezcan al instante.
-fn create_windows(app: &AppHandle) -> tauri::Result<()> {
-    // La isla: sin marco ni sombra del sistema (la dibuja la página) y siempre encima.
+/// La isla, oculta: sin marco ni sombra del sistema (la dibuja la página) y siempre encima.
+fn build_reader(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     let reader = WebviewWindowBuilder::new(app, "reader", WebviewUrl::App("reader.html".into()))
         .title("Lector")
         .inner_size(ISLAND_W, ISLAND_H)
@@ -381,6 +535,12 @@ fn create_windows(app: &AppHandle) -> tauri::Result<()> {
         .maximizable(false)
         .minimizable(false)
         .build()?;
+    keep_on_top(&reader, Layer::Island);
+    Ok(reader)
+}
+
+/// La ventana de selección, oculta.
+fn build_overlay(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     let overlay = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
         .title("Lector · selección")
         .inner_size(800.0, 600.0)
@@ -395,9 +555,8 @@ fn create_windows(app: &AppHandle) -> tauri::Result<()> {
         .shadow(false)
         .focused(false)
         .build()?;
-    keep_on_top(&reader, Layer::Island);
     keep_on_top(&overlay, Layer::Selection);
-    Ok(())
+    Ok(overlay)
 }
 
 #[derive(Clone, Copy)]
@@ -431,28 +590,37 @@ fn keep_on_top(win: &tauri::WebviewWindow, layer: Layer) {
 // ------------------------------------------------------------------ bandeja
 
 fn read_label(cfg: &Config) -> String {
-    format!("Leer zona de pantalla ({})", shortcut_label(&cfg.hotkey))
+    format!("Leer zona de pantalla ({})", hotkeys::label(&cfg.hotkey))
 }
 
 fn translate_label(cfg: &Config) -> String {
-    format!("Traducir zona en su lugar ({})", shortcut_label(&cfg.translate.hotkey))
+    format!("Traducir zona en su lugar ({})", hotkeys::label(&cfg.translate.hotkey))
 }
 
-/// El atajo como lo escribe cada sistema: `Ctrl+Alt+L` en Windows, `⌃⌥L` en macOS.
-fn shortcut_label(hotkey: &str) -> String {
-    if !cfg!(target_os = "macos") {
-        return hotkey.to_owned();
+/// Si macOS se quedó con el atajo se dice aquí: al pulsarlo no pasaría nada y no se sabría por qué.
+#[cfg(target_os = "macos")]
+fn switcher_label(cfg: &Config) -> String {
+    let name = hotkeys::label(&cfg.switcher.hotkey);
+    let taken = hotkeys::check(&cfg.switcher.hotkey, &[], true).is_some_and(|c| c.kind == hotkeys::Kind::System);
+    if taken && cfg.switcher.enabled && !cfg.switcher.take_over {
+        format!("Cambiar de ventana ({name}: lo usa macOS, cámbialo en Ajustes)")
+    } else {
+        format!("Cambiar de ventana ({name})")
     }
-    hotkey
-        .split('+')
-        .map(|part| match part.trim().to_ascii_lowercase().as_str() {
-            "ctrl" | "control" => "⌃".to_owned(),
-            "alt" | "option" => "⌥".to_owned(),
-            "shift" => "⇧".to_owned(),
-            "super" | "cmd" | "command" | "meta" => "⌘".to_owned(),
-            _ => part.trim().to_owned(),
-        })
-        .collect()
+}
+
+/// Registra los atajos de la configuración. Los que fallen se avisan en la consola.
+fn register_hotkeys(app: &AppHandle, cfg: &Config) {
+    let gs = app.global_shortcut();
+    for hotkey in [&cfg.hotkey, &cfg.translate.hotkey] {
+        if let Err(e) = gs.register(hotkey.as_str()) {
+            eprintln!("no se pudo registrar el atajo {hotkey}: {e}");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Err(e) = crate::switcher::configure(app, &cfg.switcher) {
+        eprintln!("cambiador de ventanas: {e}");
+    }
 }
 
 fn build_tray(app: &AppHandle, cfg: &Config) -> tauri::Result<()> {
@@ -484,6 +652,9 @@ fn build_tray(app: &AppHandle, cfg: &Config) -> tauri::Result<()> {
     )?;
     let settings = MenuItem::with_id(app, "settings", "Ajustes…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?;
+    #[cfg(target_os = "macos")]
+    let switcher =
+        CheckMenuItem::with_id(app, "switcher", switcher_label(cfg), true, cfg.switcher.enabled, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
@@ -493,6 +664,8 @@ fn build_tray(app: &AppHandle, cfg: &Config) -> tauri::Result<()> {
             &system,
             &edge,
             &precise,
+            #[cfg(target_os = "macos")]
+            &switcher,
             &PredefinedMenuItem::separator(app)?,
             &settings,
             &quit,
@@ -526,7 +699,15 @@ fn build_tray(app: &AppHandle, cfg: &Config) -> tauri::Result<()> {
         tray = tray.icon(icon.clone());
     }
     tray.build(app)?;
-    *app.state::<AppState>().tray.lock().unwrap() = Some(TrayItems { read, translate, system, edge, precise });
+    *app.state::<AppState>().tray.lock().unwrap() = Some(TrayItems {
+        read,
+        translate,
+        system,
+        edge,
+        precise,
+        #[cfg(target_os = "macos")]
+        switcher,
+    });
     Ok(())
 }
 
@@ -542,6 +723,13 @@ fn on_menu(app: &AppHandle, id: &str) {
         }
         "precise" => {
             update_config(app, |c| c.llm.precise_mode = !c.llm.precise_mode);
+        }
+        #[cfg(target_os = "macos")]
+        "switcher" => {
+            let cfg = update_config(app, |c| c.switcher.enabled = !c.switcher.enabled);
+            if let Err(e) = crate::switcher::configure(app, &cfg.switcher) {
+                eprintln!("cambiador de ventanas: {e}");
+            }
         }
         "settings" => open_settings(app),
         "quit" => {
@@ -560,6 +748,11 @@ fn sync_tray(app: &AppHandle, cfg: &Config) {
         let _ = t.system.set_checked(cfg.tts.engine == Engine::System);
         let _ = t.edge.set_checked(cfg.tts.engine == Engine::Edge);
         let _ = t.precise.set_checked(cfg.llm.precise_mode);
+        #[cfg(target_os = "macos")]
+        {
+            let _ = t.switcher.set_text(switcher_label(cfg));
+            let _ = t.switcher.set_checked(cfg.switcher.enabled);
+        }
     }
 }
 
@@ -597,7 +790,7 @@ async fn check_llm(app: AppHandle, llm: Arc<ClaudeClient>) {
 /// Los ajustes son una vista de la isla: se muestra la isla y se le pide que la abra.
 fn open_settings(app: &AppHandle) {
     show_island(app, None);
-    let _ = app.emit_to("reader", "reader:settings", ());
+    to_reader(app, "reader:settings", ());
 }
 
 // ------------------------------------------------------- selección y lectura
@@ -624,8 +817,7 @@ fn begin_selection(app: AppHandle, mode: Mode) {
 }
 
 async fn show_overlay(app: &AppHandle, mode: Mode) -> anyhow::Result<()> {
-    let overlay = app.get_webview_window("overlay").context("falta la ventana de selección")?;
-    if overlay.is_visible()? {
+    if app.get_webview_window("overlay").is_some_and(|o| o.is_visible().unwrap_or(false)) {
         return Ok(());
     }
     stop_reading(app);
@@ -635,13 +827,15 @@ async fn show_overlay(app: &AppHandle, mode: Mode) -> anyhow::Result<()> {
     }
     if let Some(reader) = app.get_webview_window("reader") {
         if reader.is_visible()? {
-            reader.hide()?;
+            hide_reader(app);
             // Da tiempo a que Windows repinte lo que estaba debajo antes de capturar.
             tokio::time::sleep(Duration::from_millis(80)).await;
         }
     }
     // La isla oculta ya se prepara para la nueva lectura: al mostrarse no se ve la anterior.
-    TauriUi(app.clone()).emit(UiEvent::Reset);
+    if app.get_webview_window("reader").is_some() {
+        TauriUi(app.clone()).emit(UiEvent::Reset);
+    }
 
     // Mientras el usuario selecciona, se abren las conexiones con Anthropic y el motor de voz.
     {
@@ -669,16 +863,27 @@ async fn show_overlay(app: &AppHandle, mode: Mode) -> anyhow::Result<()> {
     let (monitor, (fx, fy)) = monitor_at_cursor(app)?;
     let (cx, cy) = capture_point(&monitor);
     let t0 = Instant::now();
+    // Mientras se captura se crea la ventana de selección, si no existe.
+    let page = {
+        let app = app.clone();
+        tokio::task::spawn_blocking(move || ensure_overlay(&app))
+    };
     let (image, jpeg) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let image = capture::grab_monitor_at(cx, cy)?;
-        let jpeg = capture::to_jpeg(&image)?;
+        let image = Screen::grab(cx, cy)?;
+        let jpeg = image.jpeg()?;
         Ok((image, jpeg))
     })
     .await??;
+    let overlay = page.await?.context("falta la ventana de selección")?;
+    // La isla se va creando mientras se elige la zona.
+    if mode == Mode::Read {
+        let app = app.clone();
+        tokio::task::spawn_blocking(move || ensure_reader(&app));
+    }
     eprintln!(
         "captura {}x{} ({} KB en JPEG) en {} ms",
-        image.width(),
-        image.height(),
+        image.size().0,
+        image.size().1,
         jpeg.len() / 1024,
         t0.elapsed().as_millis()
     );
@@ -707,6 +912,7 @@ async fn show_overlay(app: &AppHandle, mode: Mode) -> anyhow::Result<()> {
     });
     // La ventana carga la captura y llama a `overlay_ready`; se muestra entonces, ya congelada.
     // Si la imagen no carga a tiempo se muestra igual (transparente, sobre la pantalla en vivo).
+    *app.state::<AppState>().overlay_payload.lock().unwrap() = Some(payload.clone());
     overlay.emit_to("overlay", "overlay:show", payload)?;
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -734,9 +940,9 @@ impl std::fmt::Display for NoScreenPermission {
 
 impl std::error::Error for NoScreenPermission {}
 
-/// Un punto en el centro del monitor, en las coordenadas con que xcap busca monitores: píxeles
+/// Un punto en el centro del monitor, en las coordenadas con que se buscan los monitores: píxeles
 /// físicos en Windows, puntos en macOS. Tauri da en macOS los puntos por la escala de cada
-/// monitor; con el cursor (que va por la escala del principal) xcap no encontraba el monitor en la
+/// monitor; con el cursor (que va por la escala del principal) no se encontraba el monitor en la
 /// mitad derecha o inferior de una pantalla Retina.
 fn capture_point(m: &tauri::Monitor) -> (i32, i32) {
     let (pos, size) = (m.position(), m.size());
@@ -765,7 +971,7 @@ fn cursor_monitor(app: &AppHandle) -> Option<MonArea> {
 /// da el cursor en puntos por la escala del monitor principal, y cada monitor en puntos por su
 /// propia escala: con un monitor externo de otra escala `monitor_from_point` se equivoca, así que
 /// allí se compara en puntos.
-fn monitor_at_cursor(app: &AppHandle) -> anyhow::Result<(tauri::Monitor, (f64, f64))> {
+pub(crate) fn monitor_at_cursor(app: &AppHandle) -> anyhow::Result<(tauri::Monitor, (f64, f64))> {
     let c = app.cursor_position()?;
     let primary = || -> anyhow::Result<tauri::Monitor> { app.primary_monitor()?.context("no hay monitores") };
     if cfg!(target_os = "macos") {
@@ -846,6 +1052,7 @@ fn sync_notch(app: &AppHandle) {
     if notch != isl.notch {
         isl.notch = notch;
         drop(isl);
+        // Si la página apenas se está creando, lo pregunta ella (`island_notch`).
         let _ = app.emit_to("reader", "island:notch", notch);
     }
 }
@@ -856,14 +1063,14 @@ fn show_island(app: &AppHandle, area: Option<MonArea>) {
     app.state::<AppState>().island.lock().unwrap().area = area;
     sync_notch(app);
     place_island(app);
-    if let Some(win) = app.get_webview_window("reader") {
+    if let Some(win) = ensure_reader(app) {
         let was_visible = win.is_visible().unwrap_or(true);
         let _ = win.show();
         keep_on_top(&win, Layer::Island);
         let _ = win.set_focus();
         // Saliendo del notch, la isla crece desde él.
         if !was_visible {
-            let _ = app.emit_to("reader", "island:shown", ());
+            to_reader(app, "island:shown", ());
         }
     }
 }
@@ -912,12 +1119,10 @@ fn with_reading(app: &AppHandle, c: Ctrl) {
 
 #[tauri::command]
 async fn selection_done(app: AppHandle, rect: FracRect) -> Result<(), String> {
-    if let Some(o) = app.get_webview_window("overlay") {
-        let _ = o.hide();
-    }
+    hide_overlay(&app);
     let sel = app.state::<AppState>().selection.lock().unwrap().take();
     let Some(sel) = sel else { return Ok(()) };
-    let Some(img) = capture::crop(&sel.image, rect) else { return Ok(()) };
+    let Some(img) = sel.image.crop(rect) else { return Ok(()) };
     eprintln!("selección {}x{}", img.width(), img.height());
     // Dónde quedó la zona en la pantalla (la tarjeta de la traducción va exactamente ahí).
     let m = sel.monitor;
@@ -958,9 +1163,7 @@ async fn selection_done(app: AppHandle, rect: FracRect) -> Result<(), String> {
 
 #[tauri::command]
 fn selection_cancel(app: AppHandle) {
-    if let Some(o) = app.get_webview_window("overlay") {
-        let _ = o.hide();
-    }
+    hide_overlay(&app);
     app.state::<AppState>().selection.lock().unwrap().take();
     eprintln!("selección cancelada");
 }
@@ -969,6 +1172,20 @@ fn selection_cancel(app: AppHandle) {
 #[tauri::command]
 fn ui_log(msg: String) {
     eprintln!("{msg}");
+}
+
+fn hide_overlay(app: &AppHandle) {
+    if let Some(o) = app.get_webview_window("overlay") {
+        let _ = o.hide();
+    }
+    app.state::<AppState>().overlay_payload.lock().unwrap().take();
+    release_pages(app);
+}
+
+/// La página de selección acaba de cargar: si ya la esperaban, recibe la captura.
+#[tauri::command]
+fn overlay_hello(app: AppHandle) -> Option<serde_json::Value> {
+    app.state::<AppState>().overlay_payload.lock().unwrap().clone()
 }
 
 /// La ventana de selección ya tiene la captura congelada (`frozen`) o no pudo cargarla.
@@ -1183,9 +1400,7 @@ async fn translate_last(app: AppHandle) {
     let last = app.state::<AppState>().last_capture.lock().unwrap().take();
     match last {
         Some(c) => {
-            if let Some(w) = app.get_webview_window("reader") {
-                let _ = w.hide();
-            }
+            hide_reader(&app);
             stop_reading(&app);
             start_translation(&app, c.image, c.rect, c.area);
         }
@@ -1222,9 +1437,7 @@ fn translate_models_remove() -> Result<translate::models::Status, String> {
 
 #[tauri::command]
 fn reader_close(app: AppHandle) {
-    if let Some(w) = app.get_webview_window("reader") {
-        let _ = w.hide();
-    }
+    hide_reader(&app);
     stop_reading(&app);
 }
 
@@ -1256,23 +1469,44 @@ fn get_config(app: AppHandle) -> Config {
 #[tauri::command]
 fn save_config(app: AppHandle, mut cfg: Config) -> Result<(), String> {
     cfg.ui.scale = UiConfig::clamp_scale(cfg.ui.scale);
+    cfg.switcher.scale = SwitcherConfig::clamp_scale(cfg.switcher.scale);
     let st = app.state::<AppState>();
     let old = st.cfg.lock().unwrap().clone();
-    if cfg.hotkey == cfg.translate.hotkey {
-        return Err("Leer y Traducir necesitan atajos distintos.".to_owned());
+    // Sólo se revisa lo que cambió: un choque que ya existía no impide guardar lo demás.
+    for (field, new, before) in [
+        (Field::Read, &cfg.hotkey, &old.hotkey),
+        (Field::Translate, &cfg.translate.hotkey, &old.translate.hotkey),
+        (Field::Switcher, &cfg.switcher.hotkey, &old.switcher.hotkey),
+    ] {
+        let mine = field == Field::Switcher;
+        let changed = new != before || (mine && cfg.switcher != old.switcher);
+        if !changed || (mine && !(cfg!(target_os = "macos") && cfg.switcher.enabled)) {
+            continue;
+        }
+        if let Some(c) = field.check(new, &cfg) {
+            if !(mine && c.can_take && cfg.switcher.take_over) {
+                return Err(c.text);
+            }
+        }
     }
-    if cfg.hotkey != old.hotkey {
-        let gs = app.global_shortcut();
-        gs.register(cfg.hotkey.as_str())
-            .map_err(|e| format!("El atajo «{}» no es válido o ya está en uso: {e}", cfg.hotkey))?;
-        let _ = gs.unregister(old.hotkey.as_str());
-    }
-    if cfg.translate.hotkey != old.translate.hotkey {
-        let gs = app.global_shortcut();
-        gs.register(cfg.translate.hotkey.as_str()).map_err(|e| {
-            format!("El atajo de traducción «{}» no es válido o ya está en uso: {e}", cfg.translate.hotkey)
-        })?;
-        let _ = gs.unregister(old.translate.hotkey.as_str());
+    // Se sueltan todos y se registran los nuevos: así también se pueden intercambiar.
+    let gs = app.global_shortcut();
+    let _ = gs.unregister(old.hotkey.as_str());
+    let _ = gs.unregister(old.translate.hotkey.as_str());
+    let new = [&cfg.hotkey, &cfg.translate.hotkey];
+    let done = new.iter().try_for_each(|hotkey| {
+        gs.register(hotkey.as_str())
+            .map_err(|e| format!("El atajo {} no es válido o ya está en uso: {e}", hotkeys::label(hotkey)))
+    });
+    #[cfg(target_os = "macos")]
+    let done = done.and_then(|()| crate::switcher::configure(&app, &cfg.switcher));
+    if let Err(e) = done {
+        // Se vuelve a los de antes.
+        for hotkey in new {
+            let _ = gs.unregister(hotkey.as_str());
+        }
+        register_hotkeys(&app, &old);
+        return Err(e);
     }
     if cfg.llm.model != old.llm.model {
         let llm = make_client(&cfg);
@@ -1290,6 +1524,84 @@ fn save_config(app: AppHandle, mut cfg: Config) -> Result<(), String> {
         let _ = app.emit("ui:scale", cfg.ui.scale);
     }
     Ok(())
+}
+
+/// De qué función es un atajo en Ajustes.
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Field {
+    Read,
+    Translate,
+    Switcher,
+}
+
+impl Field {
+    /// Revisa `accel` contra macOS y contra los demás atajos de `cfg`.
+    fn check(self, accel: &str, cfg: &Config) -> Option<hotkeys::Conflict> {
+        let mut others = Vec::new();
+        if self != Field::Read {
+            others.push(("Leer una zona", cfg.hotkey.as_str()));
+        }
+        if self != Field::Translate {
+            others.push(("Traducir en su lugar", cfg.translate.hotkey.as_str()));
+        }
+        if self != Field::Switcher && cfg!(target_os = "macos") && cfg.switcher.enabled {
+            others.push(("Cambiar de ventana", cfg.switcher.hotkey.as_str()));
+        }
+        hotkeys::check(accel, &others, self == Field::Switcher)
+    }
+}
+
+/// Ajustes pregunta por un atajo antes de guardarlo; `cfg` trae lo que muestra el formulario.
+#[tauri::command]
+fn hotkey_check(field: Field, accel: String, cfg: Config) -> Option<hotkeys::Conflict> {
+    field.check(&accel, &cfg)
+}
+
+/// Mientras se graba un atajo en Ajustes, los de Lector (y los de macOS, si se puede) se sueltan: si
+/// no, pulsar uno que ya existe lo ejecutaría en vez de mostrarse en el campo.
+#[tauri::command]
+fn hotkeys_pause(app: AppHandle, on: bool) {
+    let cfg = app.state::<AppState>().cfg.lock().unwrap().clone();
+    let gs = app.global_shortcut();
+    for hotkey in [&cfg.hotkey, &cfg.translate.hotkey] {
+        let _ = gs.unregister(hotkey.as_str());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::switcher::pause(&app);
+        let _ = app.run_on_main_thread(move || hotkeys::system::suspend(on));
+    }
+    if !on {
+        register_hotkeys(&app, &cfg);
+    }
+}
+
+/// La lista de atajos de macOS, para apagar o cambiar el que estorba.
+#[tauri::command]
+fn open_keyboard_settings() {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open")
+        .arg("x-apple.systempreferences:com.apple.Keyboard-Settings.extension?Shortcuts")
+        .spawn();
+}
+
+/// El permiso de Accesibilidad, que necesita el cambiador de ventanas; con `ask`, además lo pide.
+#[tauri::command]
+fn accessibility(ask: bool) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let ok = crate::switcher::trusted();
+        if ask && !ok {
+            crate::switcher::ask_permission();
+        }
+        ok
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = ask;
+        true
+    }
 }
 
 #[tauri::command]
