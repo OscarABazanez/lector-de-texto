@@ -10,6 +10,8 @@ Con **Ctrl+Alt+T** (**⌃⌥T** en Mac) la zona se **traduce en su lugar**, como
 
 Las fórmulas se leen como lo haría un profesor: *"ese sub theta de v sub uno coma v sub dos es igual a v sub uno transpuesta por v sub dos entre la norma dos de v sub uno…"*.
 
+En Mac, **⌥⇥** abre un **cambiador de ventanas** como el Alt+Tab de Windows: cada ventana por separado, con su miniatura (ver [Cambiar de ventana](#cambiar-de-ventana-mac)).
+
 ## Descargar
 
 El instalador de Windows de cada versión está en [**Releases**](https://github.com/OscarABazanez/lector-de-texto/releases/latest), con sus novedades y su huella SHA-256. Se instala encima de la versión anterior sin perder los ajustes ni la API key.
@@ -55,6 +57,10 @@ cargo clean                     # borra src-tauri\target (la caché de compilaci
 
 En macOS los mismos comandos, con `/` en las rutas (`../tests/fixtures/coseno.png`).
 
+Para ver el cambiador de ventanas sin tocar el teclado, `LECTOR_DEMO_SW="Finder,Notas" cargo run` lo abre al arrancar sólo con las ventanas de esas apps. Con `LECTOR_DEMO_SW_N=5` lo abre cinco veces seguidas a los 10 segundos, para medir CPU y memoria.
+
+Para medir el consumo sin estorbar: `LECTOR_DEMO=<imagen>` con `LECTOR_DEMO_MUDO=1` (sin sonar), `LECTOR_DEMO_OCULTA=1` (sin mostrar la isla), `LECTOR_DEMO_CERRAR=<s>` (la cierra y lee otra vez) y `LECTOR_DEMO_SOLTAR=<s>` (cuándo suelta las páginas); `LECTOR_DEMO_SEL=<veces>` mide cuánto tarda en aparecer la selección.
+
 Para probar la isla sin seleccionar con el mouse, la compilación de desarrollo lee una imagen al arrancar: `$env:LECTOR_DEMO="..\tests\fixtures\coseno.png"; cargo run`.
 
 Las compilaciones se guardan en `src-tauri\target`, que crece con cada cambio: pasa de varios GB, y antes de ajustar `[profile.dev]` llegó a 21 GB. No forma parte de la app instalada: `lector.exe` ocupa unos 35 MB desde la 0.8.0 (lleva ONNX Runtime dentro), más 31 MB de modelos de OCR si se usa Traducir en su lugar. Se puede borrar con `cargo clean` cuando se deje de programar; la siguiente compilación lo regenera.
@@ -91,7 +97,12 @@ La configuración vive en `%APPDATA%\lector\config.toml` (en macOS, `~/Library/A
 | `ui.notch` | `true`: en una Mac con notch la isla sale de él; `false` la deja bajo la barra de menús. En Ajustes: «Dónde aparece la isla» |
 | `translate.hotkey` | `Ctrl+Alt+T`: traducir una zona en su lugar |
 | `translate.target` | `es` (o `en`): idioma al que se traduce |
-| `translate.free_memory` | `true`: el OCR sale de la memoria tras un minuto sin usarlo (en macOS no aplica: lo administra el sistema) |
+| `switcher.enabled` | `true`: cambiador de ventanas (sólo en macOS) |
+| `switcher.hotkey` | `Alt+Tab` |
+| `switcher.take_over` | `false`; `true` usa el atajo aunque sea de macOS (por ejemplo `Super+Tab`, ⌘⇥) |
+| `switcher.tabs` | `5`: pestañas que se muestran de cada navegador, contando la que ya se ve; `0`, ninguna |
+| `switcher.scale` | `0.75`: tamaño del panel (de 0.4 a 1.5) |
+| `translate.free_memory` | `true`: el OCR sale de la memoria tras un minuto sin usarlo (en macOS no aplica: siempre se cierra) |
 
 ## Uso del lector
 
@@ -147,6 +158,41 @@ Zona → OCR local: PaddleOCR PP-OCRv6 small en ONNX Runtime (detector DB → l�
 - En macOS el OCR es Vision, el del sistema (el de «Texto en vivo»): no hay modelos que descargar y reconoce japonés, chino, coreano y ~30 idiomas más. Medido en una Mac con Apple Silicon: ~0.05–0.3 s por captura.
 - Modelos: PaddleOCR (Apache-2.0), convertidos a ONNX por RapidOCR (Apache-2.0).
 
+## Cambiar de ventana (Mac)
+
+El ⌘⇥ de macOS cambia de app; éste cambia de ventana. Si hay dos ventanas de Edge y dos de Finder, salen las cuatro.
+
+| Teclas | Acción |
+|---|---|
+| Mantener ⌥ y pulsar ⇥ | Abre el panel con la ventana anterior ya elegida; cada ⇥ avanza (mantenida, se repite) |
+| Soltar ⌥ | Va a la ventana elegida |
+| Toque rápido de ⌥⇥ | Vuelve a la ventana anterior, sin mostrar el panel |
+| ⌥⇧⇥, ⌥← ⌥→ ⌥↑ ⌥↓, ratón | Retrocede o elige; un clic va a esa ventana |
+| ⌥ Esc, clic fuera | Cancela |
+
+- Aparecen también las minimizadas, las de apps ocultas y las de otros escritorios.
+- **Pestañas:** de cada navegador (Edge, Chrome, Safari, Firefox, Brave, Vivaldi, Opera) salen las 5 más recientes, como en Windows; en Ajustes se cambia a 3, todas o ninguna. macOS no entrega la imagen de una pestaña de fondo, así que Lector guarda la miniatura cuando la ves; las que no has abierto desde que Lector está encendido salen con el icono. De un navegador en otro escritorio sólo salen las ventanas.
+- Si la ventana está en otro escritorio o a pantalla completa, te lleva ahí.
+- El orden es el de uso: primero la actual y luego la anterior.
+- **Permisos:** *Accesibilidad*, para llevarte a una ventana concreta (sin él sólo se puede activar la app, y no salen las minimizadas), y *Grabación de pantalla*, que Lector ya usa, para las miniaturas. Las miniaturas se quedan en la memoria: no se guardan ni se envían.
+- **Al actualizar Lector:** como no va firmado con un certificado de desarrollador, macOS trata cada versión como otra app. Si el permiso de Accesibilidad aparece activado pero no hace efecto, quita Lector de la lista con «−» y vuelve a darlo.
+  Para no repetirlo en tu propia Mac: `bash scripts/firmar-macos.sh /Applications/Lector.app` después de cada instalación. Lo firma con un certificado que crea la primera vez, y los permisos se conservan de una versión a otra. El Llavero sí vuelve a pedir tu contraseña una vez por versión («Permitir siempre»); hasta que contestes, Lector no termina de abrir.
+- **Consumo:** el panel se dibuja con Core Animation, no con una página web, y existe sólo mientras se ve; un minuto después de usarlo se sueltan las capturas y los iconos. Un toque rápido no captura nada, y el navegador sólo se vigila mientras está al frente.
+- Las miniaturas necesitan macOS 14; en los anteriores sale el icono de la app. El fondo es el Liquid Glass de macOS 26 tal como viene, con la intensidad de Ajustes del Sistema → Apariencia (en los anteriores, un desenfoque).
+- **Tamaño:** en Ajustes → «Tamaño del panel», del 50 % al 150 % (75 % de fábrica). Con muchas ventanas las miniaturas se reducen solas para que quepan.
+
+### Cambiar el atajo y choques con macOS
+
+En Ajustes → «Cambiar de ventana», haz clic en el atajo y pulsa el nuevo. Necesita ⌃, ⌥ o ⌘, que es la tecla que se mantiene; ⇧ queda para retroceder.
+
+macOS no avisa cuando un atajo ya es suyo: acepta el registro y se queda con las teclas. Por eso Lector revisa su lista de atajos activos antes de guardar (también para leer y traducir) y, si choca, dice cuál es y ofrece:
+
+- **Usarlo en Lector** (sólo el cambiador): Lector lee esas teclas antes que macOS mientras esté abierto. No cambia ningún ajuste del sistema: al salir de Lector, o si falla, el atajo vuelve a ser de macOS. Es lo que hace «Usar ⌘⇥ en lugar del de Apple». Necesita Accesibilidad.
+- **Volver** al atajo de fábrica.
+- **Atajos de macOS…**, para apagar o cambiar el del sistema.
+
+Tampoco deja usar los de casi todas las apps (⌘C, ⌘V, ⌘Q…) ni uno que ya use Lector. Los atajos de *otras* apps no se pueden consultar: si uno no responde, prueba con otro. Si macOS estrena después un atajo igual, el menú de Lector lo indica.
+
 ## Estructura
 
 | Ruta | Contenido |
@@ -158,9 +204,12 @@ Zona → OCR local: PaddleOCR PP-OCRv6 small en ONNX Runtime (detector DB → l�
 | `src-tauri/src/secrets.rs` | API key en el almacén de credenciales del sistema |
 | `src-tauri/src/tts/` | Motores `winrt` (Windows), `say` (macOS) y `edge` |
 | `src-tauri/src/player.rs` | Audio y tiempos de resaltado |
-| `src-tauri/src/capture.rs`, `ocr.rs` | Captura de pantalla y OCR de respaldo de Windows |
+| `src-tauri/src/capture.rs`, `ocr.rs` | Captura de pantalla (xcap en Windows, CoreGraphics en macOS) y OCR de respaldo de Windows |
+| `src-tauri/src/bigalloc.rs` | Asignador de memoria de macOS para bloques grandes |
 | `src-tauri/src/vision.rs` | OCR de macOS (Vision): respaldo del lector y Traducir en su lugar |
-| `src-tauri/src/macos.rs` | Permiso de Grabación de pantalla y ventanas sobre la barra de menús y la pantalla completa |
+| `src-tauri/src/macos.rs` | Permiso de Grabación de pantalla, y ventanas sobre la barra de menús y la pantalla completa |
+| `src-tauri/src/hotkeys.rs` | Revisión de atajos: choques con macOS, con otras funciones y con los de todas las apps |
+| `src-tauri/src/switcher/` | Cambiador de ventanas (Mac): sesión (`mod.rs`), lista (`windows.rs`), orden (`order.rs`), medidas (`layout.rs`), dibujo (`panel.rs`), Accesibilidad (`ax.rs`), miniaturas (`thumbs.rs`) y atajos de macOS (`tap.rs`) |
 | `src-tauri/src/translate/` | Traducir en su lugar: OCR PaddleOCR (`paddle.rs`), geometría del detector (`geom.rs`), párrafos y colores (`layout.rs`), descarga de modelos (`models.rs`) |
 | `src-tauri/src/llm/translate.rs` | Petición de traducción a Claude y lectura de las líneas `n|texto` |
 | `ui/translate.html`, `translate.js` | La tarjeta que dibuja la traducción sobre la zona |
@@ -171,10 +220,11 @@ Zona → OCR local: PaddleOCR PP-OCRv6 small en ONNX Runtime (detector DB → l�
 - **Barra de menús:** Lector vive en la barra de menús, sin icono en el Dock. Su icono es monocromo, como los del sistema.
 - **Notch:** en las Mac con notch la isla sale de él, del mismo negro: crece desde la cámara, muestra el indicador a la izquierda y el texto o los botones a la derecha, y lo que no cabe va en un renglón debajo. El aviso de la selección también sale del notch. Las medidas no están fijas: se leen de la pantalla (`NSScreen`, `safeAreaInsets` y `auxiliaryTopLeftArea` / `auxiliaryTopRightArea`) cada vez que aparece la isla. En monitores sin notch, o con «Bajo la barra» en Ajustes, la isla flota bajo la barra de menús, como en Windows.
 - **Permiso:** la primera captura pide permiso de **Grabación de pantalla**. Sin él, macOS no da error: entrega sólo el fondo de escritorio. Por eso Lector lo revisa antes de capturar, muestra un aviso en la isla y, en el siguiente intento, abre Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla. Después de darlo hay que reabrir Lector.
-- **Atajos:** ⌃⌥L para leer y ⌃⌥T para traducir; en la isla, ⌘ hace lo mismo que Ctrl.
+- **Atajos:** ⌃⌥L para leer, ⌃⌥T para traducir y ⌥⇥ para cambiar de ventana; en la isla, ⌘ hace lo mismo que Ctrl.
 - **Voz:** la del sistema, mediante el comando `say`. Usa la que elegiste en Ajustes del Sistema → Accesibilidad → Contenido leído; en Ajustes de Lector puedes elegir otra. `say` no informa cuándo empieza cada palabra, así que el resaltado se **estima** con la duración real de la voz.
-- **OCR:** Vision, el del sistema. Sirve de respaldo sin internet (sin fórmulas) y para Traducir en su lugar. A veces la primera solicitud tarda ~13 s mientras macOS prepara el modelo (pasó siempre la primera vez que se abría un programa nuevo); Lector lo precalienta al arrancar y al pulsar ⌃⌥T, mientras seleccionas la zona.
+- **OCR:** Vision, el del sistema. Sirve de respaldo sin internet (sin fórmulas) y para Traducir en su lugar. A veces la primera solicitud tarda de 13 a 39 s mientras macOS prepara el modelo (pasó siempre la primera vez que se abría un programa nuevo); Lector lo precalienta la primera vez que abres cada versión y al pulsar ⌃⌥T, mientras seleccionas la zona. Corre en un proceso aparte (`lector --ocr`) que se cierra tras un minuto sin uso, porque Vision no suelta su memoria.
 - **Volumen:** el de la barra de menús, con CoreAudio.
+- **Consumo:** en reposo Lector es un solo proceso. Las páginas de la isla y de la selección se crean al usarlas y se sueltan tras dos minutos; la salida de audio se abre al leer y se cierra 5 s después; la captura no se copia entera, sólo la zona elegida, y los bloques grandes de memoria se devuelven directo al sistema (`bigalloc.rs`).
 - **Ventanas:** la selección cubre también la barra de menús y el Dock, y la isla y la tarjeta aparecen sobre las apps en pantalla completa y en todos los escritorios. Con monitores de distinta escala (una pantalla Retina y una normal) las ventanas se colocan en puntos.
 - **API key:** se guarda en el Llavero de macOS.
-- Lo que es igual en los dos sistemas: Edge, el audio (rodio), la captura (xcap), el atajo y la interfaz.
+- Lo que es igual en los dos sistemas: Edge, el audio (rodio), el atajo y la interfaz.

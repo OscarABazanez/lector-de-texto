@@ -117,7 +117,10 @@
   }
 
   // Rust manda dónde está el cursor (fracciones del monitor) para dibujar las guías sin esperar a que se mueva.
-  listen('overlay:show', async ({ payload }) => {
+  let shown = null;
+  async function show(payload) {
+    if (payload.shot === shown) return;
+    shown = payload.shot;
     reset();
     clearShot();
     const translate = payload.mode === 'translate';
@@ -149,7 +152,11 @@
       log(`no cargó la captura congelada: ${e}`);
     }
     invoke('overlay_ready', { id: payload.shot, frozen });
-  });
+  }
+  // Si la página se acaba de crear, la selección ya la estaba esperando.
+  listen('overlay:show', ({ payload }) => show(payload))
+    .then(() => invoke('overlay_hello'))
+    .then((payload) => payload && show(payload));
   window.addEventListener('mousedown', (e) => {
     if (e.button === 2) return cancel();
     if (e.button !== 0) return;

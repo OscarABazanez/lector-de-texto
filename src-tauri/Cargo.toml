@@ -29,8 +29,6 @@ tokio-util = "0.7"
 futures-util = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
 keyring = "4.2"
-# `wgc`: Windows Graphics Capture. Con GDI los videos acelerados por hardware salen negros.
-xcap = { version = "0.9", features = ["wgc"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 base64 = "0.23"
 rodio = { version = "0.23", default-features = false, features = ["playback", "wav", "mp3"] }
@@ -64,14 +62,20 @@ windows = { version = "0.62", features = [
   "Win32_System_Variant",
 ] }
 
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# `wgc`: Windows Graphics Capture. Con GDI los videos acelerados por hardware salen negros.
+xcap = { version = "0.9", features = ["wgc"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
-# OCR del sistema (Vision), permiso de grabación de pantalla y nivel de las ventanas. Las mismas
-# versiones que ya usan xcap y wry.
+# OCR del sistema (Vision), permiso de grabación de pantalla, nivel de las ventanas y cambiador de
+# ventanas (⌥⇥). Las mismas versiones que ya usa wry.
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSString", "NSObject"] }
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
-objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage", "CGWindow"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSScreen", "NSWindow"] }
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSOperation", "NSString", "NSObject", "NSProcessInfo", "NSURL", "NSValue"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFCGTypes", "CFDictionary", "CFMachPort", "CFRunLoop", "CFString"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGDirectDisplay", "CGError", "CGEvent", "CGEventSource", "CGEventTypes", "CGImage", "CGWindow"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "objc2-core-graphics", "NSAppearance", "NSBitmapImageRep", "NSColor", "NSEvent", "NSFont", "NSFontDescriptor", "NSGlassEffectView", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPanel", "NSResponder", "NSRunningApplication", "NSScreen", "NSStringDrawing", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace", "objc2-quartz-core"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "CALayer", "CATextLayer", "CATransaction"] }
 objc2-vision = { version = "0.3", default-features = false, features = ["std", "objc2-core-graphics", "objc2-core-foundation", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes"] }
 
 # Las dependencias (captura, JPEG, audio) se optimizan también en desarrollo: sin esto

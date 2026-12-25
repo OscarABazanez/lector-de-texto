@@ -89,3 +89,13 @@ pub fn float<R: Runtime>(win: &WebviewWindow<R>, level: Level) {
         );
     });
 }
+
+/// Le regresa al sistema la memoria que ya se soltó y que el asignador guarda para después (una captura
+/// de pantalla deja decenas de MB).
+pub fn give_back_memory() {
+    extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+    }
+    // SAFETY: con zona nula y meta 0 recorre todas las zonas y suelta lo que pueda.
+    unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+}

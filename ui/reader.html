@@ -175,6 +175,7 @@
             <span class="label">Leer una zona de la pantalla<small>Haz clic en el atajo y pulsa la combinación nueva</small></span>
             <input type="text" id="s-hotkey" class="hotkey" readonly aria-label="Atajo de teclado">
           </div>
+          <div class="item clash" id="s-hotkey_clash" role="alert" hidden></div>
         </div>
 
         <h3>Traducir en su lugar</h3>
@@ -183,6 +184,7 @@
             <span class="label">Atajo<small>Selecciona una zona y la traducción queda encima, en el mismo sitio</small></span>
             <input type="text" id="s-tr_hotkey" class="hotkey" readonly aria-label="Atajo para traducir">
           </div>
+          <div class="item clash" id="s-tr_hotkey_clash" role="alert" hidden></div>
           <div class="item">
             <span class="label">Traducir al</span>
             <div class="seg" role="radiogroup"><label><input type="radio" name="s-tr_target" value="es"><span>Español</span></label><label><input type="radio" name="s-tr_target" value="en"><span>Inglés</span></label></div>
@@ -198,6 +200,53 @@
         </div>
         <p class="foot" id="s-ocr_msg"></p>
         <p class="foot">Las letras se reconocen en tu equipo; a Claude sólo se envía el texto, no la imagen.</p>
+
+        <!-- Sólo en Mac: Windows ya tiene Alt+Tab. -->
+        <div id="s-sw">
+          <h3>Cambiar de ventana</h3>
+          <div class="group">
+            <label class="item">
+              <span class="label">Activar<small>Mantén la tecla del atajo y pulsa ⇥ para elegir; suelta para ir a la ventana</small></span>
+              <input type="checkbox" class="switch" id="s-sw_on">
+            </label>
+            <div class="item">
+              <span class="label">Atajo<small>Haz clic en él y pulsa la combinación nueva; con ⇧ retrocede</small></span>
+              <input type="text" id="s-sw_hotkey" class="hotkey" readonly aria-label="Atajo para cambiar de ventana">
+            </div>
+            <div class="item clash" id="s-sw_hotkey_clash" role="alert" hidden></div>
+            <label class="item">
+              <span class="label">Usar ⌘⇥ en lugar del de Apple<small>Mientras Lector esté abierto; al salir, ⌘⇥ vuelve a ser de macOS</small></span>
+              <input type="checkbox" class="switch" id="s-sw_cmd">
+            </label>
+            <div class="item">
+              <span class="label">Pestañas del navegador<small>De cada navegador, contando la que ya se ve; las que no has abierto con Lector salen con el icono</small></span>
+              <select id="s-sw_tabs" aria-label="Pestañas del navegador">
+                <option value="0">No mostrar</option>
+                <option value="3">3 más recientes</option>
+                <option value="5">5 más recientes</option>
+                <option value="99">Todas</option>
+              </select>
+            </div>
+            <div class="item">
+              <span class="label">Tamaño del panel<small>Con muchas ventanas se reduce solo para que quepan</small></span>
+              <select id="s-sw_scale" aria-label="Tamaño del panel de ventanas">
+                <option value="0.5">50 %</option>
+                <option value="0.6">60 %</option>
+                <option value="0.7">70 %</option>
+                <option value="0.75">75 % (normal)</option>
+                <option value="0.8">80 %</option>
+                <option value="0.9">90 %</option>
+                <option value="1">100 %</option>
+                <option value="1.25">125 %</option>
+                <option value="1.5">150 %</option>
+              </select>
+            </div>
+            <div class="item" id="s-sw_ax">
+              <span class="label">Permiso de Accesibilidad<small id="s-sw_ax_msg">Hace falta para ir a una ventana concreta</small></span>
+              <button class="pbtn" id="s-sw_ax_btn">Dar permiso</button>
+            </div>
+          </div>
+        </div>
         <h3>Claude</h3>
         <div class="group">
           <div class="item">

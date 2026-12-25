@@ -81,7 +81,114 @@ const Settings = (() => {
     cfg.translate.hotkey = $('s-tr_hotkey').dataset.value;
     cfg.translate.target = trTarget();
     cfg.translate.free_memory = $('s-tr_free').checked;
+    cfg.switcher.enabled = $('s-sw_on').checked;
+    cfg.switcher.hotkey = $('s-sw_hotkey').dataset.value;
+    cfg.switcher.take_over = takeOver;
+    cfg.switcher.tabs = parseInt($('s-sw_tabs').value, 10);
+    cfg.switcher.scale = parseFloat($('s-sw_scale').value);
   }
+
+  // ------------------------------------------------------- choques de atajos
+
+  const SW_DEFAULT = 'Alt+Tab';
+  const CMD_TAB = 'Super+Tab';
+  /** El cambiador se queda con su atajo aunque sea de macOS. */
+  let takeOver = false;
+
+  /** Los campos de atajo: qué función son, y cuál es su valor de fábrica. */
+  const HOTKEYS = {
+    's-hotkey': { field: 'read', factory: 'Ctrl+Alt+L' },
+    's-tr_hotkey': { field: 'translate', factory: 'Ctrl+Alt+T' },
+    's-sw_hotkey': { field: 'switcher', factory: SW_DEFAULT },
+  };
+
+  /** Aviso bajo el campo: por qué no conviene el atajo y qué se puede hacer. */
+  function showClash(input, text, actions = []) {
+    const box = $(`${input.id}_clash`);
+    box.hidden = !text;
+    box.replaceChildren();
+    if (!text) return;
+    const p = document.createElement('p');
+    p.textContent = text;
+    box.append(p);
+    for (const [label, run] of actions) {
+      const b = document.createElement('button');
+      b.className = 'pbtn';
+      b.textContent = label;
+      b.onclick = run;
+      box.append(b);
+    }
+  }
+
+  /** Revisa los tres atajos: cambiar uno puede arreglar o crear un choque en otro. */
+  async function checkHotkeys() {
+    if (!cfg) return;
+    collect();
+    for (const [id, { field, factory }] of Object.entries(HOTKEYS)) {
+      const input = $(id);
+      const mine = field === 'switcher';
+      if (mine && (!IS_MAC || !cfg.switcher.enabled)) {
+        showClash(input, '');
+        continue;
+      }
+      const c = await invoke('hotkey_check', { field, accel: input.dataset.value, cfg });
+      if (!c) {
+        if (mine) takeOver = false;
+        showClash(input, '');
+        continue;
+      }
+      if (c.can_take && takeOver) {
+        showClash(input, '');
+        continue;
+      }
+      const actions = [];
+      if (c.can_take) {
+        actions.push(['Usarlo en Lector', () => {
+          takeOver = true;
+          refreshSwitcher();
+        }]);
+      }
+      if (input.dataset.value !== factory) {
+        actions.push([`Volver a ${keyLabel(factory)}`, () => {
+          setHotkey(input, factory);
+          refreshSwitcher();
+        }]);
+      }
+      if (c.kind === 'system') actions.push(['Atajos de macOS…', () => invoke('open_keyboard_settings')]);
+      showClash(input, c.text, actions);
+    }
+  }
+
+  function refreshSwitcher() {
+    const cmd = $('s-sw_hotkey').dataset.value === CMD_TAB && takeOver;
+    $('s-sw_cmd').checked = cmd;
+    $('s-sw_hotkey').disabled = !$('s-sw_on').checked;
+    $('s-sw_cmd').disabled = !$('s-sw_on').checked;
+    checkHotkeys().catch((e) => setMsg($('s-msg'), String(e), false));
+    showPermission();
+  }
+
+  async function showPermission(ask = false) {
+    if (!IS_MAC) return;
+    const ok = await invoke('accessibility', { ask });
+    $('s-sw_ax_btn').hidden = ok;
+    setMsg($('s-sw_ax_msg'), ok ? 'Permitido' : takeOver
+      ? 'Hace falta para usar un atajo de macOS y para ir a una ventana concreta'
+      : 'Hace falta para ir a una ventana concreta; sin él sólo se abre la app', ok || undefined);
+  }
+
+  // Windows ya tiene su propio Alt+Tab.
+  $('s-sw').hidden = !IS_MAC;
+  $('s-sw_on').onchange = refreshSwitcher;
+  $('s-sw_ax_btn').onclick = () => showPermission(true);
+  // El permiso se da en Ajustes del Sistema: al volver se revisa otra vez.
+  window.addEventListener('focus', () => cfg && showPermission());
+  // ⌘⇥ no se puede grabar en el campo sin permiso (macOS cambia de app): por eso tiene interruptor.
+  $('s-sw_cmd').onchange = (e) => {
+    takeOver = e.target.checked;
+    setHotkey($('s-sw_hotkey'), takeOver ? CMD_TAB : SW_DEFAULT);
+    refreshSwitcher();
+  };
 
   // ------------------------------------------------ OCR de «Traducir en su lugar»
 
@@ -126,7 +233,7 @@ const Settings = (() => {
       setMsg($('s-ocr_msg'), String(e), false);
     }
   };
-  window.__TAURI__.event.listen('models:progress', ({ payload: [done, total] }) => {
+  listen('models:progress', ({ payload: [done, total] }) => {
     setMsg($('s-ocr_msg'), `Descargando el OCR · ${MB(done)} de ${MB(total)}`);
   });
 
@@ -157,6 +264,12 @@ const Settings = (() => {
       setHotkey($('s-tr_hotkey'), cfg.translate.hotkey);
       check('s-tr_target', cfg.translate.target);
       $('s-tr_free').checked = cfg.translate.free_memory;
+      setHotkey($('s-sw_hotkey'), cfg.switcher.hotkey);
+      $('s-sw_on').checked = cfg.switcher.enabled;
+      takeOver = cfg.switcher.take_over;
+      selectValue($('s-sw_tabs'), cfg.switcher.tabs, `${cfg.switcher.tabs} más recientes`);
+      selectValue($('s-sw_scale'), cfg.switcher.scale, `${Math.round(cfg.switcher.scale * 100)} %`);
+      refreshSwitcher();
       showOcr(await invoke('translate_models'));
       showKeyStatus(await invoke('api_key_status'));
       await showVoices();
@@ -168,25 +281,35 @@ const Settings = (() => {
   // El notch sólo existe en las Mac.
   $('s-notch_item').hidden = !IS_MAC;
 
-  // Captura del atajo: clic en el campo y pulsar la combinación (Esc o Tab cancelan).
+  // Captura del atajo: clic en el campo y pulsar la combinación (Esc o Tab solos cancelan).
   const WAITING = 'Pulsa el atajo…';
-  for (const hotkey of [$('s-hotkey'), $('s-tr_hotkey')]) captureHotkey(hotkey);
+  for (const id in HOTKEYS) captureHotkey($(id));
   function captureHotkey(hotkey) {
     let before = '';
     hotkey.addEventListener('focus', () => {
       before = hotkey.dataset.value;
       hotkey.classList.add('capturing');
       hotkey.value = WAITING;
+      // Los atajos de Lector se sueltan: si no, pulsar uno lo ejecutaría.
+      invoke('hotkeys_pause', { on: true });
     });
     hotkey.addEventListener('blur', () => {
       hotkey.classList.remove('capturing');
-      if (hotkey.value === WAITING) setHotkey(hotkey, before);
+      invoke('hotkeys_pause', { on: false });
+      if (hotkey.value !== WAITING) return refreshSwitcher();
+      setHotkey(hotkey, before);
+      // Se fue el foco sin que llegara ninguna tecla: macOS se quedó con la combinación.
+      if (IS_MAC && !document.hasFocus()) {
+        showClash(hotkey, 'Si al pulsar la combinación macOS hizo otra cosa, ese atajo ya es suyo. Elige otro, o apágalo en los atajos de macOS y vuelve a intentarlo.', [
+          ['Atajos de macOS…', () => invoke('open_keyboard_settings')],
+        ]);
+      }
     });
     hotkey.addEventListener('keydown', (e) => {
       e.stopPropagation();
-      if (e.key === 'Tab') return hotkey.blur();
+      if (e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey) return hotkey.blur();
       e.preventDefault();
-      if (e.key === 'Escape') return hotkey.blur();
+      if (e.key === 'Escape' && !e.altKey && !e.ctrlKey && !e.metaKey) return hotkey.blur();
       if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return;
       const parts = [];
       if (e.ctrlKey) parts.push('Ctrl');
@@ -198,6 +321,7 @@ const Settings = (() => {
       else if (key.startsWith('Digit')) key = key.slice(5);
       if (!parts.length) return setMsg($('s-msg'), IS_MAC ? 'El atajo necesita Control, Opción, Mayúsculas o Comando.' : 'El atajo necesita Ctrl, Alt, Shift o Win.', false);
       setHotkey(hotkey, [...parts, key].join('+'));
+      if (hotkey.id === 's-sw_hotkey') takeOver = false;
       setMsg($('s-msg'), '');
       hotkey.blur();
     });
